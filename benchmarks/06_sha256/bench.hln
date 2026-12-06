@@ -1,0 +1,249 @@
+import "std/hex" as hex
+
+@[nogc]
+def rotr32(x: U32, n: U32) -> U32
+  (x >> n) | (x << (32 - n))
+end
+
+@[repr(C)]
+struct ShaState
+  h: StaticArray[U32, 8]
+  k: StaticArray[U32, 64]
+  buf: StaticArray[U8, 64]
+  buf_len: Usize
+  total_len: U64
+end
+
+@[nogc]
+def init_sha_state(s: Ptr[ShaState]) -> Void
+  s.h[0] = 0x6a09e667
+  s.h[1] = 0xbb67ae85
+  s.h[2] = 0x3c6ef372
+  s.h[3] = 0xa54ff53a
+  s.h[4] = 0x510e527f
+  s.h[5] = 0x9b05688c
+  s.h[6] = 0x1f83d9ab
+  s.h[7] = 0x5be0cd19
+  s.buf_len = 0
+  s.total_len = 0
+  s.k[0] = 0x428a2f98
+  s.k[1] = 0x71374491
+  s.k[2] = 0xb5c0fbcf
+  s.k[3] = 0xe9b5dba5
+  s.k[4] = 0x3956c25b
+  s.k[5] = 0x59f111f1
+  s.k[6] = 0x923f82a4
+  s.k[7] = 0xab1c5ed5
+  s.k[8] = 0xd807aa98
+  s.k[9] = 0x12835b01
+  s.k[10] = 0x243185be
+  s.k[11] = 0x550c7dc3
+  s.k[12] = 0x72be5d74
+  s.k[13] = 0x80deb1fe
+  s.k[14] = 0x9bdc06a7
+  s.k[15] = 0xc19bf174
+  s.k[16] = 0xe49b69c1
+  s.k[17] = 0xefbe4786
+  s.k[18] = 0x0fc19dc6
+  s.k[19] = 0x240ca1cc
+  s.k[20] = 0x2de92c6f
+  s.k[21] = 0x4a7484aa
+  s.k[22] = 0x5cb0a9dc
+  s.k[23] = 0x76f988da
+  s.k[24] = 0x983e5152
+  s.k[25] = 0xa831c66d
+  s.k[26] = 0xb00327c8
+  s.k[27] = 0xbf597fc7
+  s.k[28] = 0xc6e00bf3
+  s.k[29] = 0xd5a79147
+  s.k[30] = 0x06ca6351
+  s.k[31] = 0x14292967
+  s.k[32] = 0x27b70a85
+  s.k[33] = 0x2e1b2138
+  s.k[34] = 0x4d2c6dfc
+  s.k[35] = 0x53380d13
+  s.k[36] = 0x650a7354
+  s.k[37] = 0x766a0abb
+  s.k[38] = 0x81c2c92e
+  s.k[39] = 0x92722c85
+  s.k[40] = 0xa2bfe8a1
+  s.k[41] = 0xa81a664b
+  s.k[42] = 0xc24b8b70
+  s.k[43] = 0xc76c51a3
+  s.k[44] = 0xd192e819
+  s.k[45] = 0xd6990624
+  s.k[46] = 0xf40e3585
+  s.k[47] = 0x106aa070
+  s.k[48] = 0x19a4c116
+  s.k[49] = 0x1e376c08
+  s.k[50] = 0x2748774c
+  s.k[51] = 0x34b0bcb5
+  s.k[52] = 0x391c0cb3
+  s.k[53] = 0x4ed8aa4a
+  s.k[54] = 0x5b9cca4f
+  s.k[55] = 0x682e6ff3
+  s.k[56] = 0x748f82ee
+  s.k[57] = 0x78a5636f
+  s.k[58] = 0x84c87814
+  s.k[59] = 0x8cc70208
+  s.k[60] = 0x90befffa
+  s.k[61] = 0xa4506ceb
+  s.k[62] = 0xbef9a3f7
+  s.k[63] = 0xc67178f2
+end
+
+@[nogc]
+def sha256_compress(s: Ptr[ShaState], blk: Ptr[U8], off: Usize) -> Void
+  w = StaticArray[U32, 64].zero()
+  i: Usize = 0
+  while i < 16
+    b = off + i * 4
+    w[i] = (blk[b].to_u32 << 24) | (blk[b + 1].to_u32 << 16) | (blk[b + 2].to_u32 << 8) | blk[b + 3].to_u32
+    i += 1
+  end
+  while i < 64
+    s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3)
+    s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10)
+    w[i] = w[i - 16] + s0 + w[i - 7] + s1
+    i += 1
+  end
+
+  a = s.h[0]
+  b = s.h[1]
+  c = s.h[2]
+  d = s.h[3]
+  e = s.h[4]
+  f = s.h[5]
+  g = s.h[6]
+  hh = s.h[7]
+
+  i = 0
+  while i < 64
+    s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)
+    ch = (e & f) ^ ((e ^ 0xFFFFFFFF) & g)
+    t1 = hh + s1 + ch + s.k[i] + w[i]
+    s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)
+    maj = (a & b) ^ (a & c) ^ (b & c)
+    t2 = s0 + maj
+    hh = g
+    g = f
+    f = e
+    e = d + t1
+    d = c
+    c = b
+    b = a
+    a = t1 + t2
+    i += 1
+  end
+
+  s.h[0] = s.h[0] + a
+  s.h[1] = s.h[1] + b
+  s.h[2] = s.h[2] + c
+  s.h[3] = s.h[3] + d
+  s.h[4] = s.h[4] + e
+  s.h[5] = s.h[5] + f
+  s.h[6] = s.h[6] + g
+  s.h[7] = s.h[7] + hh
+end
+
+@[nogc]
+def sha256_update(s: Ptr[ShaState], data: Ptr[U8], len: Usize) -> Void
+  s.total_len = s.total_len + len.to_u64
+  off: Usize = 0
+  if s.buf_len > 0
+    need = 64 - s.buf_len
+    take = len
+    if take > need
+      take = need
+    end
+    j: Usize = 0
+    while j < take
+      s.buf[s.buf_len + j] = data[j]
+      j += 1
+    end
+    s.buf_len = s.buf_len + take
+    off += take
+    if s.buf_len == 64
+      sha256_compress(s, s.buf.as_slice.ptr, 0)
+      s.buf_len = 0
+    end
+  end
+  while off + 64 <= len
+    sha256_compress(s, data, off)
+    off += 64
+  end
+  while off < len
+    s.buf[s.buf_len] = data[off]
+    s.buf_len = s.buf_len + 1
+    off += 1
+  end
+end
+
+@[nogc]
+def sha256_finish(s: Ptr[ShaState]) -> StaticArray[U8, 32]
+  bits = s.total_len * 8
+  s.buf[s.buf_len] = 0x80
+  s.buf_len = s.buf_len + 1
+  if s.buf_len > 56
+    while s.buf_len < 64
+      s.buf[s.buf_len] = 0
+      s.buf_len = s.buf_len + 1
+    end
+    sha256_compress(s, s.buf.as_slice.ptr, 0)
+    s.buf_len = 0
+  end
+  while s.buf_len < 56
+    s.buf[s.buf_len] = 0
+    s.buf_len = s.buf_len + 1
+  end
+  i: Usize = 0
+  while i < 8
+    shift = (56 - i * 8).to_u64
+    s.buf[56 + i] = ((bits >> shift) & 0xFF).to_u8
+    i += 1
+  end
+  sha256_compress(s, s.buf.as_slice.ptr, 0)
+
+  out = StaticArray[U8, 32].zero()
+  i = 0
+  while i < 8
+    hv = s.h[i]
+    out[i * 4] = ((hv >> 24) & 0xFF).to_u8
+    out[i * 4 + 1] = ((hv >> 16) & 0xFF).to_u8
+    out[i * 4 + 2] = ((hv >> 8) & 0xFF).to_u8
+    out[i * 4 + 3] = (hv & 0xFF).to_u8
+    i += 1
+  end
+  out
+end
+
+@[nogc]
+def run_sha256() -> StaticArray[U8, 32]
+  chunk_len: Usize = 1048576
+  sl = Heap.alloc_slice[U8](chunk_len)
+  defer Heap.free_slice(sl)
+  cp = sl.ptr
+  i: Usize = 0
+  while i < chunk_len
+    cp[i] = (((i * 31 + 17) ^ (i >> 7)) & 0xFF).to_u8
+    i += 1
+  end
+
+  with_arena(1024) do |a|
+    st = a.alloc[ShaState]()
+    init_sha_state(st)
+    r: I32 = 0
+    while r < 128
+      sha256_update(st, cp, chunk_len)
+      r += 1
+    end
+    return sha256_finish(st)
+  end
+  StaticArray[U8, 32].zero()
+end
+
+def main() -> I32
+  d = run_sha256()
+  puts("RESULT=#{hex.encode(d.as_slice)}")
+  0
+end

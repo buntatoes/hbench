@@ -1,0 +1,48 @@
+struct SieveResult
+  count: U64
+  xsum: U64
+end
+
+@[nogc]
+def run_sieve(limit: Usize) -> SieveResult
+  max_k = (limit - 1) >> 1
+  nbytes = (max_k >> 3) + 1
+  sl = Heap.alloc_slice[U8](nbytes)
+  defer Heap.free_slice(sl)
+  bits = sl.ptr
+
+  k: Usize = 1
+  while true
+    p = (k << 1) + 1
+    if p * p > limit
+      break
+    end
+    if ((bits[k >> 3] >> (k & 7).to_u8) & 1) == 0
+      j = (p * p - 1) >> 1
+      while j <= max_k
+        bits[j >> 3] = bits[j >> 3] | ((1).to_u8 << (j & 7).to_u8)
+        j += p
+      end
+    end
+    k += 1
+  end
+
+  count: U64 = 1
+  xsum: U64 = 2
+  idx: Usize = 1
+  while idx <= max_k
+    if ((bits[idx >> 3] >> (idx & 7).to_u8) & 1) == 0
+      count += 1
+      xsum = xsum ^ ((idx << 1) + 1).to_u64
+    end
+    idx += 1
+  end
+
+  SieveResult.new(count, xsum)
+end
+
+def main() -> I32
+  r = run_sieve(100000000)
+  puts("RESULT=#{r.count}:#{r.xsum}")
+  0
+end

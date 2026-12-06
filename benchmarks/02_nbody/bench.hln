@@ -1,0 +1,133 @@
+extern "C" def c_sqrt(x: F64) -> F64 = "sqrt"
+
+@[repr(C)]
+struct Vec3
+  x: F64
+  y: F64
+  z: F64
+end
+
+@[repr(C)]
+struct Body
+  pos: Vec3
+  vel: Vec3
+  mass: F64
+end
+
+@[nogc]
+def advance(bodies: Ptr[Body], n: Usize, dt: F64) -> Void
+  i: Usize = 0
+  while i < n
+    bi = bodies[i]
+    j = i + 1
+    while j < n
+      bj = bodies[j]
+      dx = bi.pos.x - bj.pos.x
+      dy = bi.pos.y - bj.pos.y
+      dz = bi.pos.z - bj.pos.z
+      dist2 = dx * dx + dy * dy + dz * dz
+      dist = c_sqrt(dist2)
+      mag = dt / (dist2 * dist)
+      mj = bj.mass * mag
+      mi = bi.mass * mag
+      bi.vel = Vec3.new(bi.vel.x - dx * mj, bi.vel.y - dy * mj, bi.vel.z - dz * mj)
+      bj.vel = Vec3.new(bj.vel.x + dx * mi, bj.vel.y + dy * mi, bj.vel.z + dz * mi)
+      bodies[j] = bj
+      j += 1
+    end
+    bodies[i] = bi
+    i += 1
+  end
+  i = 0
+  while i < n
+    b = bodies[i]
+    b.pos = Vec3.new(b.pos.x + b.vel.x * dt, b.pos.y + b.vel.y * dt, b.pos.z + b.vel.z * dt)
+    bodies[i] = b
+    i += 1
+  end
+end
+
+@[nogc]
+def energy(bodies: Ptr[Body], n: Usize) -> F64
+  e: F64 = 0.0
+  i: Usize = 0
+  while i < n
+    bi = bodies[i]
+    e += 0.5 * bi.mass * (bi.vel.x * bi.vel.x + bi.vel.y * bi.vel.y + bi.vel.z * bi.vel.z)
+    j = i + 1
+    while j < n
+      bj = bodies[j]
+      dx = bi.pos.x - bj.pos.x
+      dy = bi.pos.y - bj.pos.y
+      dz = bi.pos.z - bj.pos.z
+      e -= (bi.mass * bj.mass) / c_sqrt(dx * dx + dy * dy + dz * dz)
+      j += 1
+    end
+    i += 1
+  end
+  e
+end
+
+@[nogc]
+def run_nbody(steps: I64) -> F64
+  pi = 3.141592653589793
+  solar = 4.0 * pi * pi
+  days = 365.24
+
+  with_arena(1024) do |a|
+    sl = a.alloc_slice[Body](5)
+    bs = sl.ptr
+    bs[0] = Body.new(Vec3.new(0.0, 0.0, 0.0), Vec3.new(0.0, 0.0, 0.0), solar)
+    bs[1] = Body.new(
+      Vec3.new(4.8414314424647209, -1.16032004402742839, -0.103622044471123109),
+      Vec3.new(0.00166007664274403694 * days, 0.00769901118419740425 * days, -0.0000690460016972063023 * days),
+      0.000954791938424326609 * solar
+    )
+    bs[2] = Body.new(
+      Vec3.new(8.34336671824457987, 4.12479856412430479, -0.403523417114321381),
+      Vec3.new(-0.00276742510726862411 * days, 0.00499852801234917238 * days, 0.0000230417297573763929 * days),
+      0.000285885980666130812 * solar
+    )
+    bs[3] = Body.new(
+      Vec3.new(12.894369562139131, -15.1111514016986312, -0.223307578892655734),
+      Vec3.new(0.00296460137564761618 * days, 0.0023784717395948095 * days, -0.0000296589568540237556 * days),
+      0.0000436624404335156298 * solar
+    )
+    bs[4] = Body.new(
+      Vec3.new(15.3796971148509165, -25.9193146099879641, 0.179258772950371181),
+      Vec3.new(0.00268067772490389322 * days, 0.00162824170038242295 * days, -0.000095159225451971587 * days),
+      0.0000515138902046611451 * solar
+    )
+
+    px: F64 = 0.0
+    py: F64 = 0.0
+    pz: F64 = 0.0
+    i: Usize = 0
+    while i < 5
+      px += bs[i].vel.x * bs[i].mass
+      py += bs[i].vel.y * bs[i].mass
+      pz += bs[i].vel.z * bs[i].mass
+      i += 1
+    end
+    bs[0] = Body.new(bs[0].pos, Vec3.new(-px / solar, -py / solar, -pz / solar), solar)
+
+    s: I64 = 0
+    while s < steps
+      advance(bs, 5, 0.01)
+      s += 1
+    end
+    return energy(bs, 5)
+  end
+  0.0
+end
+
+def main() -> I32
+  e = run_nbody(20000000)
+  adj = 0.5
+  if e < 0.0
+    adj = -0.5
+  end
+  scaled = (e * 1000000000.0 + adj).to_i64
+  puts("RESULT=#{scaled}")
+  0
+end

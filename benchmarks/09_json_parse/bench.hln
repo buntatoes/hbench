@@ -1,0 +1,283 @@
+struct JsonResult
+  obj_count: I64
+  str_bytes: I64
+  int_sum: I64
+  dec_sum: I64
+  true_count: I64
+end
+
+@[repr(C)]
+struct Parser
+  buf: Ptr[U8]
+  len: Usize
+  pos: Usize
+  obj_count: I64
+  str_bytes: I64
+  int_sum: I64
+  dec_sum: I64
+  true_count: I64
+end
+
+@[nogc]
+def skip_ws(p: Ptr[Parser]) -> Void
+  while p.pos < p.len
+    c = p.buf[p.pos]
+    if c == 32 or c == 10 or c == 13 or c == 9
+      p.pos = p.pos + 1
+    else
+      break
+    end
+  end
+end
+
+@[nogc]
+def parse_string(p: Ptr[Parser]) -> Void
+  p.pos = p.pos + 1
+  while p.pos < p.len
+    c = p.buf[p.pos]
+    p.pos = p.pos + 1
+    if c == 34
+      return
+    end
+    if c == 92 and p.pos < p.len
+      p.pos = p.pos + 1
+      p.str_bytes = p.str_bytes + 1
+    else
+      p.str_bytes = p.str_bytes + 1
+    end
+  end
+end
+
+@[nogc]
+def parse_number(p: Ptr[Parser]) -> Void
+  sign: I64 = 1
+  if p.pos < p.len and p.buf[p.pos] == 45
+    sign = -1
+    p.pos = p.pos + 1
+  end
+  iv: I64 = 0
+  while p.pos < p.len
+    c = p.buf[p.pos]
+    if c >= 48 and c <= 57
+      iv = iv * 10 + (c - 48).to_i64
+      p.pos = p.pos + 1
+    else
+      break
+    end
+  end
+  if p.pos < p.len and p.buf[p.pos] == 46
+    p.pos = p.pos + 1
+    frac: I64 = 0
+    digits: I32 = 0
+    while p.pos < p.len
+      c = p.buf[p.pos]
+      if c >= 48 and c <= 57
+        if digits < 2
+          frac = frac * 10 + (c - 48).to_i64
+          digits += 1
+        end
+        p.pos = p.pos + 1
+      else
+        break
+      end
+    end
+    while digits < 2
+      frac *= 10
+      digits += 1
+    end
+    p.dec_sum = p.dec_sum + sign * (iv * 100 + frac)
+  else
+    p.int_sum = p.int_sum + sign * iv
+  end
+end
+
+@[nogc]
+def parse_object(p: Ptr[Parser]) -> Void
+  p.obj_count = p.obj_count + 1
+  p.pos = p.pos + 1
+  skip_ws(p)
+  if p.pos < p.len and p.buf[p.pos] == 125
+    p.pos = p.pos + 1
+    return
+  end
+  while p.pos < p.len
+    skip_ws(p)
+    parse_string(p)
+    skip_ws(p)
+    if p.pos < p.len and p.buf[p.pos] == 58
+      p.pos = p.pos + 1
+    end
+    parse_value(p)
+    skip_ws(p)
+    if p.pos < p.len and p.buf[p.pos] == 44
+      p.pos = p.pos + 1
+    elsif p.pos < p.len and p.buf[p.pos] == 125
+      p.pos = p.pos + 1
+      return
+    else
+      return
+    end
+  end
+end
+
+@[nogc]
+def parse_array(p: Ptr[Parser]) -> Void
+  p.pos = p.pos + 1
+  skip_ws(p)
+  if p.pos < p.len and p.buf[p.pos] == 93
+    p.pos = p.pos + 1
+    return
+  end
+  while p.pos < p.len
+    parse_value(p)
+    skip_ws(p)
+    if p.pos < p.len and p.buf[p.pos] == 44
+      p.pos = p.pos + 1
+    elsif p.pos < p.len and p.buf[p.pos] == 93
+      p.pos = p.pos + 1
+      return
+    else
+      return
+    end
+  end
+end
+
+@[nogc]
+def parse_value(p: Ptr[Parser]) -> Void
+  skip_ws(p)
+  if p.pos >= p.len
+    return
+  end
+  c = p.buf[p.pos]
+  if c == 123
+    parse_object(p)
+  elsif c == 91
+    parse_array(p)
+  elsif c == 34
+    parse_string(p)
+  elsif c == 116
+    p.true_count = p.true_count + 1
+    p.pos = p.pos + 4
+  elsif c == 102
+    p.pos = p.pos + 5
+  elsif c == 110
+    p.pos = p.pos + 4
+  else
+    parse_number(p)
+  end
+end
+
+@[nogc]
+def append_str(dst: Ptr[U8], pos_in: Usize, s: String) -> Usize
+  pos = pos_in
+  i: Usize = 0
+  while i < s.len
+    dst[pos] = s[i]
+    pos += 1
+    i += 1
+  end
+  pos
+end
+
+@[nogc]
+def append_i64(dst: Ptr[U8], pos_in: Usize, v_in: I64) -> Usize
+  pos = pos_in
+  v = v_in
+  if v < 0
+    dst[pos] = 45
+    pos += 1
+    v = -v
+  end
+  tmp = StaticArray[U8, 32].zero()
+  n: Usize = 0
+  if v == 0
+    tmp[0] = 48
+    n = 1
+  else
+    while v > 0
+      tmp[n] = (48 + (v % 10)).to_u8
+      n += 1
+      v = v / 10
+    end
+  end
+  while n > 0
+    n -= 1
+    dst[pos] = tmp[n]
+    pos += 1
+  end
+  pos
+end
+
+@[nogc]
+def run_json() -> JsonResult
+  count: I64 = 100000
+  cap = count.to_usize * 128 + 64
+  sl = Heap.alloc_slice[U8](cap)
+  defer Heap.free_slice(sl)
+  bp = sl.ptr
+
+  pos: Usize = 0
+  bp[pos] = 91
+  pos += 1
+  i: I64 = 0
+  while i < count
+    if i > 0
+      bp[pos] = 44
+      pos += 1
+    end
+    pos = append_str(bp, pos, "{\"id\":")
+    pos = append_i64(bp, pos, i)
+    if i % 3 != 0
+      pos = append_str(bp, pos, ",\"active\":true,\"score\":")
+    else
+      pos = append_str(bp, pos, ",\"active\":false,\"score\":")
+    end
+    pos = append_i64(bp, pos, (i * 17) % 1000)
+    bp[pos] = 46
+    pos += 1
+    frac = (i * 31) % 100
+    if frac < 10
+      bp[pos] = 48
+      pos += 1
+    end
+    pos = append_i64(bp, pos, frac)
+    if (i & 1) == 0
+      pos = append_str(bp, pos, ",\"tags\":[\"alpha\",")
+    else
+      pos = append_str(bp, pos, ",\"tags\":[\"gamma\",")
+    end
+    if (i & 2) == 0
+      pos = append_str(bp, pos, "\"beta\"],\"meta\":{\"x\":")
+    else
+      pos = append_str(bp, pos, "\"delta\"],\"meta\":{\"x\":")
+    end
+    pos = append_i64(bp, pos, (i * 13) % 500)
+    pos = append_str(bp, pos, ",\"y\":")
+    pos = append_i64(bp, pos, -((i * 7) % 500))
+    pos = append_str(bp, pos, "}}")
+    i += 1
+  end
+  bp[pos] = 93
+  pos += 1
+
+  with_arena(256) do |a|
+    p = a.alloc[Parser]()
+    p.buf = bp
+    p.len = pos
+    p.pos = 0
+    p.obj_count = 0
+    p.str_bytes = 0
+    p.int_sum = 0
+    p.dec_sum = 0
+    p.true_count = 0
+    parse_value(p)
+    return JsonResult.new(p.obj_count, p.str_bytes, p.int_sum, p.dec_sum, p.true_count)
+  end
+  JsonResult.new(0, 0, 0, 0, 0)
+end
+
+def main() -> I32
+  r = run_json()
+  puts("RESULT=#{r.obj_count}:#{r.str_bytes}:#{r.int_sum}:#{r.dec_sum}:#{r.true_count}")
+  0
+end

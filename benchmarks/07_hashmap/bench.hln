@@ -1,0 +1,198 @@
+struct HmResult
+  count: U64
+  found: U64
+  vsum: U64
+end
+
+@[nogc]
+def mix64(x_in: U64) -> U64
+  c_inc: U64 = 0x9E3779B97F4A7C15
+  c_m1: U64 = 0xBF58476D1CE4E5B9
+  c_m2: U64 = 0x94D049BB133111EB
+  x = x_in + c_inc
+  x = (x ^ (x >> 30)) * c_m1
+  x = (x ^ (x >> 27)) * c_m2
+  x ^ (x >> 31)
+end
+
+@[repr(C)]
+struct HashMap
+  keys: Slice[U64]
+  vals: Slice[U64]
+  states: Slice[U8]
+  cap: Usize
+  count: Usize
+  used: Usize
+end
+
+@[nogc]
+def hm_alloc(m: Ptr[HashMap], new_cap: Usize) -> Void
+  m.keys = Heap.alloc_slice[U64](new_cap)
+  m.vals = Heap.alloc_slice[U64](new_cap)
+  m.states = Heap.alloc_slice[U8](new_cap)
+  m.cap = new_cap
+  m.count = 0
+  m.used = 0
+end
+
+@[nogc]
+def hm_free(m: Ptr[HashMap]) -> Void
+  Heap.free_slice(m.keys)
+  Heap.free_slice(m.vals)
+  Heap.free_slice(m.states)
+end
+
+@[nogc]
+def hm_put_no_grow(m: Ptr[HashMap], key: U64, val: U64) -> Void
+  mask = m.cap - 1
+  idx = (mix64(key) & mask.to_u64).to_usize
+  first_tomb: I64 = -1
+  kp = m.keys.ptr
+  vp = m.vals.ptr
+  sp = m.states.ptr
+  while true
+    st = sp[idx]
+    if st == 0
+      target = idx
+      if first_tomb >= 0
+        target = first_tomb.to_usize
+      else
+        m.used = m.used + 1
+      end
+      kp[target] = key
+      vp[target] = val
+      sp[target] = 1
+      m.count = m.count + 1
+      return
+    end
+    if st == 1 and kp[idx] == key
+      vp[idx] = val
+      return
+    end
+    if st == 2 and first_tomb < 0
+      first_tomb = idx.to_i64
+    end
+    idx = (idx + 1) & mask
+  end
+end
+
+@[nogc]
+def hm_rehash(m: Ptr[HashMap], new_cap: Usize) -> Void
+  ok = m.keys
+  ov = m.vals
+  os = m.states
+  ocap = m.cap
+  hm_alloc(m, new_cap)
+  okp = ok.ptr
+  ovp = ov.ptr
+  osp = os.ptr
+  i: Usize = 0
+  while i < ocap
+    if osp[i] == 1
+      hm_put_no_grow(m, okp[i], ovp[i])
+    end
+    i += 1
+  end
+  Heap.free_slice(ok)
+  Heap.free_slice(ov)
+  Heap.free_slice(os)
+end
+
+@[nogc]
+def hm_put(m: Ptr[HashMap], key: U64, val: U64) -> Void
+  if (m.used + 1) * 10 >= m.cap * 7
+    next_cap = m.cap * 2
+    if m.count * 2 < m.cap
+      next_cap = m.cap
+    end
+    hm_rehash(m, next_cap)
+  end
+  hm_put_no_grow(m, key, val)
+end
+
+@[nogc]
+def hm_del(m: Ptr[HashMap], key: U64) -> Bool
+  mask = m.cap - 1
+  idx = (mix64(key) & mask.to_u64).to_usize
+  kp = m.keys.ptr
+  sp = m.states.ptr
+  while true
+    st = sp[idx]
+    if st == 0
+      return false
+    end
+    if st == 1 and kp[idx] == key
+      sp[idx] = 2
+      m.count = m.count - 1
+      return true
+    end
+    idx = (idx + 1) & mask
+  end
+  false
+end
+
+@[nogc]
+def hm_get(m: Ptr[HashMap], key: U64, out_val: Ptr[U64]) -> Bool
+  mask = m.cap - 1
+  idx = (mix64(key) & mask.to_u64).to_usize
+  kp = m.keys.ptr
+  vp = m.vals.ptr
+  sp = m.states.ptr
+  while true
+    st = sp[idx]
+    if st == 0
+      return false
+    end
+    if st == 1 and kp[idx] == key
+      out_val.* = vp[idx]
+      return true
+    end
+    idx = (idx + 1) & mask
+  end
+  false
+end
+
+@[nogc]
+def run_hashmap() -> HmResult
+  with_arena(512) do |a|
+    m = a.alloc[HashMap]()
+    hm_alloc(m, 16)
+    defer hm_free(m)
+
+    i: U64 = 0
+    while i < 1500000
+      hm_put(m, mix64(i + 1), i * 3 + 7)
+      i += 1
+    end
+    i = 0
+    while i < 500000
+      _ = hm_del(m, mix64(i + 1))
+      i += 1
+    end
+    i = 1500000
+    while i < 2000000
+      hm_put(m, mix64(i + 1), i * 3 + 7)
+      i += 1
+    end
+
+    found: U64 = 0
+    vsum: U64 = 0
+    out_v = a.alloc[U64]()
+    i = 0
+    while i < 2000000
+      if hm_get(m, mix64(i + 1), out_v)
+        found += 1
+        vsum = vsum + out_v.*
+      end
+      i += 1
+    end
+    return HmResult.new(m.count.to_u64, found, vsum)
+  end
+  HmResult.new(0, 0, 0)
+end
+
+def main() -> I32
+  r = run_hashmap()
+  puts("RESULT=#{r.count}:#{r.found}:#{r.vsum}")
+  0
+end

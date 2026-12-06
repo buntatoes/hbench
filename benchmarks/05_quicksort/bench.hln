@@ -1,0 +1,140 @@
+struct SortResult
+  ok: I32
+  first: U64
+  mid: U64
+  last: U64
+end
+
+@[nogc]
+def insertion_sort(a: Ptr[U64], lo: Usize, hi: Usize) -> Void
+  i = lo + 1
+  while i <= hi
+    key = a[i]
+    j = i
+    while j > lo and a[j - 1] > key
+      a[j] = a[j - 1]
+      j -= 1
+    end
+    a[j] = key
+    i += 1
+  end
+end
+
+@[nogc]
+def quicksort(a: Ptr[U64], n: Usize) -> Void
+  if n <= 1
+    return
+  end
+  stack_lo = StaticArray[Usize, 128].zero()
+  stack_hi = StaticArray[Usize, 128].zero()
+  sp: Usize = 0
+  stack_lo[sp] = 0
+  stack_hi[sp] = n - 1
+  sp += 1
+
+  while sp > 0
+    sp -= 1
+    lo = stack_lo[sp]
+    hi = stack_hi[sp]
+
+    while hi > lo
+      if hi - lo <= 16
+        insertion_sort(a, lo, hi)
+        break
+      end
+      mid = lo + ((hi - lo) >> 1)
+      if a[mid] < a[lo]
+        t = a[lo]
+        a[lo] = a[mid]
+        a[mid] = t
+      end
+      if a[hi] < a[lo]
+        t = a[lo]
+        a[lo] = a[hi]
+        a[hi] = t
+      end
+      if a[hi] < a[mid]
+        t = a[mid]
+        a[mid] = a[hi]
+        a[hi] = t
+      end
+      pivot = a[mid]
+
+      i = lo
+      j = hi
+      while true
+        while a[i] < pivot
+          i += 1
+        end
+        while a[j] > pivot
+          j -= 1
+        end
+        if i >= j
+          break
+        end
+        t = a[i]
+        a[i] = a[j]
+        a[j] = t
+        i += 1
+        j -= 1
+      end
+
+      if j - lo < hi - (j + 1)
+        if j + 1 < hi
+          stack_lo[sp] = j + 1
+          stack_hi[sp] = hi
+          sp += 1
+        end
+        hi = j
+      else
+        if lo < j
+          stack_lo[sp] = lo
+          stack_hi[sp] = j
+          sp += 1
+        end
+        lo = j + 1
+      end
+    end
+  end
+end
+
+@[nogc]
+def run_sort(n: Usize) -> SortResult
+  sl = Heap.alloc_slice[U64](n)
+  defer Heap.free_slice(sl)
+  a = sl.ptr
+
+  s: U64 = 0x123456789ABCDEF0
+  c_inc: U64 = 0x9E3779B97F4A7C15
+  c_m1: U64 = 0xBF58476D1CE4E5B9
+  c_m2: U64 = 0x94D049BB133111EB
+  i: Usize = 0
+  while i < n
+    s = s + c_inc
+    z = s
+    z = (z ^ (z >> 30)) * c_m1
+    z = (z ^ (z >> 27)) * c_m2
+    a[i] = z ^ (z >> 31)
+    i += 1
+  end
+
+  quicksort(a, n)
+
+  ok: I32 = 1
+  i = 1
+  while i < n
+    if a[i - 1] > a[i]
+      ok = 0
+      break
+    end
+    i += 1
+  end
+
+  SortResult.new(ok, a[0], a[n >> 1], a[n - 1])
+end
+
+def main() -> I32
+  r = run_sort(2000000)
+  puts("RESULT=#{r.ok}:#{r.first}:#{r.mid}:#{r.last}")
+  0
+end

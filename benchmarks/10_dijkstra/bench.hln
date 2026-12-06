@@ -1,0 +1,178 @@
+extern "C" def c_malloc(n: Usize) -> Ptr[U8] = "malloc"
+extern "C" def c_realloc(p: Ptr[U8], n: Usize) -> Ptr[U8] = "realloc"
+extern "C" def c_free(p: Ptr[U8]) -> Void = "free"
+
+const num_nodes: Usize = 200000
+const deg: Usize = 6
+const num_edges: Usize = 1200000
+const inf_dist: U64 = 4611686018427387903
+
+struct HeapItem
+  dist: U64
+  node: U32
+end
+
+@[nogc]
+def splitmix64(state: Ptr[U64]) -> U64
+  s: U64 = state[0] + 11400714819323198485
+  state[0] = s
+  z: U64 = s
+  z = (z ^ (z >> 30)) * 13787848793156543929
+  z = (z ^ (z >> 27)) * 10723151780598845931
+  z ^ (z >> 31)
+end
+
+class MinHeap
+  buf: Ptr[HeapItem]
+  len: Usize
+  cap: Usize
+
+  def initialize()
+    @cap = 1024
+    @len = 0
+    @buf = bitcast[Ptr[HeapItem]](c_malloc(@cap * sizeof[HeapItem]()))
+  end
+
+  @[nogc]
+  def clear() -> Void
+    @len = 0
+  end
+
+  @[nogc]
+  def push(d: U64, node: U32) -> Void
+    if @len == @cap
+      ncap = @cap * 2
+      @buf = bitcast[Ptr[HeapItem]](c_realloc(bitcast[Ptr[U8]](@buf), ncap * sizeof[HeapItem]()))
+      @cap = ncap
+    end
+    i: Usize = @len
+    @len = i + 1
+    h = @buf
+    while i > 0
+      p = (i - 1) >> 1
+      if h[p].dist <= d
+        break
+      end
+      h[i] = h[p]
+      i = p
+    end
+    h[i] = HeapItem.new(d, node)
+  end
+
+  @[nogc]
+  def pop() -> HeapItem
+    h = @buf
+    top = h[0]
+    n = @len - 1
+    @len = n
+    if n > 0
+      last = h[n]
+      i: Usize = 0
+      while true
+        l = (i << 1) + 1
+        if l >= n
+          break
+        end
+        r = l + 1
+        c: Usize = l
+        if r < n and h[r].dist < h[l].dist
+          c = r
+        end
+        if last.dist <= h[c].dist
+          break
+        end
+        h[i] = h[c]
+        i = c
+      end
+      h[i] = last
+    end
+    top
+  end
+
+  @[nogc]
+  def dispose() -> Void
+    c_free(bitcast[Ptr[U8]](@buf))
+  end
+end
+
+def main() -> I32
+  to = bitcast[Ptr[U32]](c_malloc(num_edges * 4))
+  wt = bitcast[Ptr[U32]](c_malloc(num_edges * 4))
+  dist = bitcast[Ptr[U64]](c_malloc(num_nodes * 8))
+  rng = bitcast[Ptr[U64]](c_malloc(8))
+  rng[0] = 1311768467463790320
+
+  u: Usize = 0
+  while u < num_nodes
+    base = u * deg
+    if u + 1 < num_nodes
+      to[base] = (u + 1).to_u32
+    else
+      to[base] = 0.to_u32
+    end
+    wt[base] = ((splitmix64(rng) % 997) + 1).to_u32
+    k: Usize = 1
+    while k < deg
+      r1 = splitmix64(rng)
+      r2 = splitmix64(rng)
+      to[base + k] = (r1 % num_nodes.to_u64).to_u32
+      wt[base + k] = ((r2 % 997) + 1).to_u32
+      k += 1
+    end
+    u += 1
+  end
+
+  heap = MinHeap.new()
+  checksum: U64 = 0
+  max_dist: U64 = 0
+
+  src: Usize = 0
+  while src < 3
+    i: Usize = 0
+    while i < num_nodes
+      dist[i] = inf_dist
+      i += 1
+    end
+    heap.clear()
+    dist[src] = 0
+    heap.push(0, src.to_u32)
+
+    while heap.len > 0
+      cur = heap.pop()
+      cur_u = cur.node.to_usize
+      if cur.dist > dist[cur_u]
+        next
+      end
+      base = cur_u * deg
+      k: Usize = 0
+      while k < deg
+        v = to[base + k].to_usize
+        nd = cur.dist + wt[base + k].to_u64
+        if nd < dist[v]
+          dist[v] = nd
+          heap.push(nd, v.to_u32)
+        end
+        k += 1
+      end
+    end
+
+    j: Usize = 0
+    while j < num_nodes
+      d = dist[j]
+      checksum += d
+      if d > max_dist
+        max_dist = d
+      end
+      j += 1
+    end
+    src += 1
+  end
+
+  puts("RESULT=#{checksum} #{max_dist}")
+  heap.dispose()
+  c_free(bitcast[Ptr[U8]](rng))
+  c_free(bitcast[Ptr[U8]](dist))
+  c_free(bitcast[Ptr[U8]](wt))
+  c_free(bitcast[Ptr[U8]](to))
+  0
+end
