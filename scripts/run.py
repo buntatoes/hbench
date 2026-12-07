@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Compile, parity-check, and time the hbench suite across C, D, V, and H."""
+"""Compile, parity-check, and time the hbench suite across C, C3, Rust, D, V, Go, C#, and H."""
 
 import argparse
+import glob
 import json
 import os
 import platform
@@ -25,7 +26,50 @@ def detect_version(cmd: list[str]) -> str:
         return "unavailable"
 
 
+def find_dotnet_csc() -> tuple[str | None, list[str]]:
+    dotnet_bin = shutil.which("dotnet")
+    if not dotnet_bin:
+        return None, []
+    roots = [Path("/usr/share/dotnet"), Path("/usr/lib/dotnet"), Path(dotnet_bin).resolve().parent]
+    for root in roots:
+        cscs = sorted(glob.glob(str(root / "sdk" / "*" / "Roslyn" / "bincore" / "csc.dll")))
+        refs = sorted(glob.glob(str(root / "packs" / "Microsoft.NETCore.App.Ref" / "*" / "ref" / "net*")))
+        if cscs and refs:
+            ref_dlls = sorted(glob.glob(str(Path(refs[-1]) / "*.dll")))
+            return cscs[-1], ref_dlls
+    return None, []
+
+
 def get_lang_specs(cc: str) -> dict[str, dict]:
+    csc_dll, cs_refs = find_dotnet_csc()
+    cs_tfm = "net10.0"
+    cs_fw_ver = "10.0.0"
+    if cs_refs:
+        tfm_dir = Path(cs_refs[0]).parent.name
+        if tfm_dir.startswith("net"):
+            cs_tfm = tfm_dir
+            cs_fw_ver = tfm_dir[3:] + ".0"
+
+    def build_cs(src: Path, out: Path) -> list[str]:
+        if not csc_dll or not cs_refs:
+            raise RuntimeError("dotnet Roslyn csc.dll or Microsoft.NETCore.App.Ref not found")
+        dll_path = out.with_suffix(".dll")
+        rc_path = out.with_suffix(".runtimeconfig.json")
+        rc = {
+            "runtimeOptions": {
+                "tfm": cs_tfm,
+                "framework": {
+                    "name": "Microsoft.NETCore.App",
+                    "version": cs_fw_ver,
+                },
+            }
+        }
+        rc_path.write_text(json.dumps(rc), encoding="utf-8")
+        cmd = ["dotnet", csc_dll, "-nologo", "-optimize+", "-target:exe", f"-out:{dll_path}"]
+        cmd.extend(f"-r:{r}" for r in cs_refs)
+        cmd.append(str(src))
+        return cmd
+
     return {
         "c": {
             "label": f"C ({cc})",
@@ -33,6 +77,23 @@ def get_lang_specs(cc: str) -> dict[str, dict]:
             "tool": cc,
             "version_cmd": [cc, "--version"],
             "compile": lambda src, out: [cc, "-O3", "-std=c11", str(src), "-lm", "-o", str(out)],
+            "run": lambda src, out: [str(out)],
+        },
+        "c3": {
+            "label": "C3 (c3c)",
+            "ext": "c3",
+            "tool": "c3c",
+            "version_cmd": ["c3c", "--version"],
+            "compile": lambda src, out: ["c3c", "compile", "-O3", str(src), "-o", str(out)],
+            "run": lambda src, out: [str(out)],
+        },
+        "rs": {
+            "label": "Rust (rustc)",
+            "ext": "rs",
+            "tool": "rustc",
+            "version_cmd": ["rustc", "--version"],
+            "compile": lambda src, out: ["rustc", "-C", "opt-level=3", str(src), "-o", str(out)],
+            "run": lambda src, out: [str(out)],
         },
         "d": {
             "label": "D (ldc2)",
@@ -47,6 +108,7 @@ def get_lang_specs(cc: str) -> dict[str, dict]:
                 str(src),
                 f"-of={out}",
             ],
+            "run": lambda src, out: [str(out)],
         },
         "v": {
             "label": "V (v -prod)",
@@ -54,6 +116,25 @@ def get_lang_specs(cc: str) -> dict[str, dict]:
             "tool": "v",
             "version_cmd": ["v", "version"],
             "compile": lambda src, out: ["v", "-prod", str(src), "-o", str(out)],
+            "run": lambda src, out: [str(out)],
+        },
+        "go": {
+            "label": "Go (go)",
+            "ext": "go",
+            "tool": "go",
+            "version_cmd": ["go", "version"],
+            "compile": lambda src, out: ["go", "build", "-o", str(out), str(src)],
+            "run": lambda src, out: [str(out)],
+            "env": {"GO111MODULE": "off", "GOCACHE": "/tmp/hbench_gocache"},
+        },
+        "cs": {
+            "label": "C# (.NET)",
+            "ext": "cs",
+            "tool": "dotnet",
+            "version_cmd": ["dotnet", "--version"],
+            "compile": build_cs,
+            "run": lambda src, out: ["dotnet", str(out.with_suffix(".dll"))],
+            "env": {"DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1"},
         },
         "h": {
             "label": "H (hlc)",
@@ -61,14 +142,16 @@ def get_lang_specs(cc: str) -> dict[str, dict]:
             "tool": "hlc",
             "version_cmd": ["hlc", "--version"],
             "compile": lambda src, out: ["hlc", "-O3", str(src), "-o", str(out)],
+            "run": lambda src, out: [str(out)],
         },
     }
 
 
-def run_binary(bin_path: Path) -> tuple[float, str]:
+def run_cmd(cmd: list[str], env: dict[str, str]) -> tuple[float, str]:
     t0 = time.perf_counter()
     proc = subprocess.run(
-        [str(bin_path)],
+        cmd,
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -80,7 +163,7 @@ def run_binary(bin_path: Path) -> tuple[float, str]:
         if line.startswith("RESULT="):
             result_line = line.strip()
     if not result_line:
-        raise RuntimeError(f"{bin_path.name} did not emit a RESULT= line (stdout={proc.stdout!r})")
+        raise RuntimeError(f"{cmd} did not emit a RESULT= line (stdout={proc.stdout!r})")
     return elapsed_ms, result_line
 
 
@@ -97,7 +180,11 @@ def discover_benchmarks(filters: list[str]) -> list[Path]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run hbench cross-language benchmark suite.")
-    parser.add_argument("--langs", default="c,d,v,h", help="Comma-separated languages (c,d,v,h)")
+    parser.add_argument(
+        "--langs",
+        default="c,c3,rs,d,v,go,cs,h",
+        help="Comma-separated languages (c,c3,rs,d,v,go,cs,h)",
+    )
     parser.add_argument("--cc", default="gcc", help="C compiler binary (default: gcc)")
     parser.add_argument("--only", action="append", default=[], help="Filter benchmark directory names")
     parser.add_argument("--warmup", type=int, default=1, help="Warmup runs per binary (default: 1)")
@@ -122,8 +209,8 @@ def main() -> int:
         return 2
 
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    env = os.environ.copy()
-    env.setdefault("TMPDIR", "/tmp")
+    base_env = os.environ.copy()
+    base_env.setdefault("TMPDIR", "/tmp")
 
     versions = {lang: detect_version(specs[lang]["version_cmd"]) for lang in langs}
     print(f"Platform : {platform.system()} {platform.machine()}")
@@ -143,8 +230,8 @@ def main() -> int:
     failures = 0
     for bdir in benches:
         bname = bdir.name
-        print(f"=== {bname} ===")
-        bins: dict[str, Path] = {}
+        print(f"=== {bname} ===", flush=True)
+        run_cmds: dict[str, tuple[list[str], dict[str, str]]] = {}
         compile_ok = True
         for lang in langs:
             spec = specs[lang]
@@ -154,30 +241,35 @@ def main() -> int:
                 compile_ok = False
                 failures += 1
                 continue
+            lang_env = base_env.copy()
+            lang_env.update(spec.get("env", {}))
             out_bin = BUILD_DIR / f"{bname}_{lang}"
-            cmd = spec["compile"](src, out_bin)
-            proc = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            if proc.returncode != 0:
-                print(f"  [{lang}] COMPILE FAILED: {' '.join(cmd)}", file=sys.stderr)
-                if proc.stdout.strip():
-                    print(proc.stdout.strip(), file=sys.stderr)
-                if proc.stderr.strip():
-                    print(proc.stderr.strip(), file=sys.stderr)
-                compile_ok = False
-                failures += 1
-            else:
-                bins[lang] = out_bin
+            if spec["compile"] is not None:
+                cmd = spec["compile"](src, out_bin)
+                proc = subprocess.run(cmd, env=lang_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                if proc.returncode != 0:
+                    print(f"  [{lang}] COMPILE FAILED: {' '.join(cmd)}", file=sys.stderr)
+                    if proc.stdout.strip():
+                        print(proc.stdout.strip(), file=sys.stderr)
+                    if proc.stderr.strip():
+                        print(proc.stderr.strip(), file=sys.stderr)
+                    compile_ok = False
+                    failures += 1
+                    continue
+            run_cmds[lang] = (spec["run"](src, out_bin), lang_env)
 
         if not compile_ok:
             continue
 
-        # Mandatory parity check before timing
+        # Mandatory parity check before timing (counts as 1st warmup run)
         results_seen: dict[str, str] = {}
+        first_timings: dict[str, float] = {}
         parity_ok = True
         for lang in langs:
             try:
-                _, res = run_binary(bins[lang])
+                ms, res = run_cmd(*run_cmds[lang])
                 results_seen[lang] = res
+                first_timings[lang] = ms
             except Exception as exc:
                 print(f"  [{lang}] RUN FAILED: {exc}", file=sys.stderr)
                 parity_ok = False
@@ -195,17 +287,17 @@ def main() -> int:
             continue
 
         canonical = next(iter(unique))
-        print(f"  parity   : OK ({canonical})")
+        print(f"  parity   : OK ({canonical})", flush=True)
         if args.check_only:
             continue
 
         b_entry = {"result": canonical, "timings_ms": {}}
         for lang in langs:
             for _ in range(max(0, args.warmup - 1)):
-                run_binary(bins[lang])
+                run_cmd(*run_cmds[lang])
             samples = []
             for _ in range(args.runs):
-                ms, res = run_binary(bins[lang])
+                ms, res = run_cmd(*run_cmds[lang])
                 if res != canonical:
                     print(f"  [{lang}] NONDETERMINISTIC RESULT: {res} != {canonical}", file=sys.stderr)
                     failures += 1
@@ -221,7 +313,7 @@ def main() -> int:
                     "max": round(mx, 3),
                     "samples": [round(s, 3) for s in samples],
                 }
-                print(f"  {lang:2s}       : median={med:8.2f} ms  min={mn:8.2f} ms  max={mx:8.2f} ms")
+                print(f"  {lang:2s}       : median={med:9.2f} ms  min={mn:9.2f} ms  max={mx:9.2f} ms", flush=True)
         summary["benchmarks"][bname] = b_entry
 
     if not args.check_only and summary["benchmarks"]:

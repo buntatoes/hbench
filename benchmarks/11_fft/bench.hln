@@ -1,0 +1,115 @@
+extern "C" def c_cos(x: F64) -> F64 = "cos"
+extern "C" def c_sin(x: F64) -> F64 = "sin"
+
+const fft_n: Usize = 262144
+const fft_passes: Usize = 12
+const pi_val: F64 = 3.14159265358979323846
+
+struct FftResult
+  qr: I64
+  qi: I64
+end
+
+@[nogc]
+def fft_inplace(re: Ptr[F64], im: Ptr[F64], n: Usize) -> Void
+  j: Usize = 0
+  i: Usize = 1
+  while i < n
+    bit = n >> 1
+    while (j & bit) != 0
+      j = j ^ bit
+      bit = bit >> 1
+    end
+    j = j ^ bit
+    if i < j
+      tr = re[i]
+      re[i] = re[j]
+      re[j] = tr
+      ti = im[i]
+      im[i] = im[j]
+      im[j] = ti
+    end
+    i += 1
+  end
+
+  len: Usize = 2
+  while len <= n
+    half = len >> 1
+    ang = -2.0 * pi_val / len.to_f64
+    wlen_r = c_cos(ang)
+    wlen_i = c_sin(ang)
+    i = 0
+    while i < n
+      wr: F64 = 1.0
+      wi: F64 = 0.0
+      k: Usize = 0
+      while k < half
+        u = i + k
+        v = u + half
+        vr = re[v] * wr - im[v] * wi
+        vi = re[v] * wi + im[v] * wr
+        ur = re[u]
+        ui = im[u]
+        re[u] = ur + vr
+        im[u] = ui + vi
+        re[v] = ur - vr
+        im[v] = ui - vi
+        nwr = wr * wlen_r - wi * wlen_i
+        nwi = wr * wlen_i + wi * wlen_r
+        wr = nwr
+        wi = nwi
+        k += 1
+      end
+      i += len
+    end
+    len = len << 1
+  end
+end
+
+@[nogc]
+def run_fft() -> FftResult
+  sre = Heap.alloc_slice[F64](fft_n)
+  sim = Heap.alloc_slice[F64](fft_n)
+  defer Heap.free_slice(sre)
+  defer Heap.free_slice(sim)
+  re = sre.ptr
+  im = sim.ptr
+
+  sum_r: F64 = 0.0
+  sum_i: F64 = 0.0
+  p: Usize = 0
+  while p < fft_passes
+    i: Usize = 0
+    while i < fft_n
+      v1 = (i * 73 + p * 31 + 19) & 1023
+      v2 = (i * 19 + p * 97 + 7) & 1023
+      re[i] = (v1.to_f64 - 512.0) / 512.0
+      im[i] = (v2.to_f64 - 512.0) / 1024.0
+      i += 1
+    end
+    fft_inplace(re, im, fft_n)
+    i = 0
+    while i < fft_n
+      sum_r += re[i]
+      sum_i += im[i]
+      i += 17
+    end
+    p += 1
+  end
+
+  ar: F64 = 0.5
+  if sum_r < 0.0
+    ar = -0.5
+  end
+  ai: F64 = 0.5
+  if sum_i < 0.0
+    ai = -0.5
+  end
+  FftResult.new((sum_r * 100.0 + ar).to_i64, (sum_i * 100.0 + ai).to_i64)
+end
+
+def main() -> I32
+  r = run_fft()
+  puts("RESULT=#{r.qr}:#{r.qi}")
+  0
+end

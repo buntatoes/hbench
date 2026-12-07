@@ -1,0 +1,207 @@
+extern "C" def c_memcpy(dst: Ptr[U8], src: Ptr[U8], n: Usize) -> Ptr[U8] = "memcpy"
+extern "C" def c_memcmp(a: Ptr[U8], b: Ptr[U8], n: Usize) -> I32 = "memcmp"
+
+const corpus_len: Usize = 16777216
+const hash_size: Usize = 65536
+const max_dist: Usize = 32767
+const max_match: Usize = 131
+
+struct LzResult
+  comp_len: Usize
+  hash: U64
+end
+
+@[nogc]
+def load_u32_le(p: Ptr[U8], off: Usize) -> U32
+  p[off].to_u32 | (p[off + 1].to_u32 << 8) | (p[off + 2].to_u32 << 16) | (p[off + 3].to_u32 << 24)
+end
+
+@[nogc]
+def hash4(v: U32) -> Usize
+  ((v * 2654435761.to_u32) >> 16).to_usize
+end
+
+@[nogc]
+def lz77_compress(src: Ptr[U8], n: Usize, dst: Ptr[U8]) -> Usize
+  sht = Heap.alloc_slice[U32](hash_size)
+  defer Heap.free_slice(sht)
+  ht = sht.ptr
+  i: Usize = 0
+  while i < hash_size
+    ht[i] = 4294967295.to_u32
+    i += 1
+  end
+
+  ip: Usize = 0
+  op: Usize = 0
+  lit_start: Usize = 0
+
+  while ip + 4 <= n
+    h = hash4(load_u32_le(src, ip))
+    cand = ht[h]
+    ht[h] = ip.to_u32
+
+    best_len: Usize = 0
+    best_dist: Usize = 0
+    if cand != 4294967295.to_u32
+      cpos = cand.to_usize
+      if ip > cpos and (ip - cpos) <= max_dist
+        dist = ip - cpos
+        max_l = n - ip
+        if max_l > max_match
+          max_l = max_match
+        end
+        mlen: Usize = 0
+        while mlen < max_l and src[cpos + mlen] == src[ip + mlen]
+          mlen += 1
+        end
+        if mlen >= 4
+          best_len = mlen
+          best_dist = dist
+        end
+      end
+    end
+
+    if best_len >= 4
+      while lit_start < ip
+        chunk = ip - lit_start
+        if chunk > 128
+          chunk = 128
+        end
+        dst[op] = (chunk - 1).to_u8
+        op += 1
+        _ = c_memcpy(dst.offset(op.to_isize), src.offset(lit_start.to_isize), chunk)
+        op += chunk
+        lit_start += chunk
+      end
+      dst[op] = (128 + (best_len - 4)).to_u8
+      dst[op + 1] = (best_dist & 255).to_u8
+      dst[op + 2] = ((best_dist >> 8) & 255).to_u8
+      op += 3
+
+      next_ip = ip + best_len
+      cur = ip + 1
+      while cur < next_ip and cur + 4 <= n
+        ht[hash4(load_u32_le(src, cur))] = cur.to_u32
+        cur += 1
+      end
+      ip = next_ip
+      lit_start = ip
+    else
+      ip += 1
+    end
+  end
+
+  while lit_start < n
+    chunk = n - lit_start
+    if chunk > 128
+      chunk = 128
+    end
+    dst[op] = (chunk - 1).to_u8
+    op += 1
+    _ = c_memcpy(dst.offset(op.to_isize), src.offset(lit_start.to_isize), chunk)
+    op += chunk
+    lit_start += chunk
+  end
+  op
+end
+
+@[nogc]
+def lz77_decompress(src: Ptr[U8], comp_len: Usize, dst: Ptr[U8]) -> Usize
+  ip: Usize = 0
+  op: Usize = 0
+  while ip < comp_len
+    tag = src[ip]
+    ip += 1
+    if tag < 128.to_u8
+      len = tag.to_usize + 1
+      _ = c_memcpy(dst.offset(op.to_isize), src.offset(ip.to_isize), len)
+      ip += len
+      op += len
+    else
+      len = (tag.to_usize - 128) + 4
+      dist = src[ip].to_usize | (src[ip + 1].to_usize << 8)
+      ip += 2
+      match_pos = op - dist
+      k: Usize = 0
+      while k < len
+        dst[op + k] = dst[match_pos + k]
+        k += 1
+      end
+      op += len
+    end
+  end
+  op
+end
+
+@[nogc]
+def run_lz77(phrase_ptr: Ptr[U8], plen: Usize) -> LzResult
+  ssrc = Heap.alloc_slice[U8](corpus_len)
+  scomp = Heap.alloc_slice[U8](corpus_len + corpus_len / 32 + 64)
+  sdec = Heap.alloc_slice[U8](corpus_len)
+  defer Heap.free_slice(ssrc)
+  defer Heap.free_slice(scomp)
+  defer Heap.free_slice(sdec)
+  src = ssrc.ptr
+  comp = scomp.ptr
+  dec = sdec.ptr
+
+  rng: U64 = 1311768467463790320
+  pos: Usize = 0
+  while pos < corpus_len
+    rng = rng + 11400714819323198485
+    z = rng
+    z = (z ^ (z >> 30)) * 13787848793156543929
+    z = (z ^ (z >> 27)) * 10723151780598845931
+    z = z ^ (z >> 31)
+    if (z & 3) != 0
+      take = corpus_len - pos
+      if take > plen
+        take = plen
+      end
+      _ = c_memcpy(src.offset(pos.to_isize), phrase_ptr, take)
+      if take > 12
+        src[pos + 11] = (48 + ((z >> 4) & 7)).to_u8
+      end
+      pos += take
+    else
+      run = 8 + ((z >> 8) & 15).to_usize
+      if run > corpus_len - pos
+        run = corpus_len - pos
+      end
+      k: Usize = 0
+      while k < run
+        src[pos + k] = (((z >> ((k & 7) * 8).to_u64) ^ (pos + k).to_u64) & 255).to_u8
+        k += 1
+      end
+      pos += run
+    end
+  end
+
+  comp_len = lz77_compress(src, corpus_len, comp)
+  dec_len = lz77_decompress(comp, comp_len, dec)
+  if dec_len != corpus_len or c_memcmp(src, dec, corpus_len) != 0
+    return LzResult.new(0, 0)
+  end
+
+  h: U64 = 14695981039346656037
+  i: Usize = 0
+  while i < corpus_len
+    h = (h ^ dec[i].to_u64) * 1099511628211
+    i += 1
+  end
+  LzResult.new(comp_len, h)
+end
+
+def main() -> I32
+  phrase = "GET /api/v2/telemetry/frame?engine=bitters&shader=spirv16&pass=deferred HTTP/1.1\n"
+  pbuf = StaticArray[U8, 81].zero()
+  i: Usize = 0
+  while i < phrase.len
+    pbuf[i] = phrase[i]
+    i += 1
+  end
+  r = run_lz77(pbuf.as_slice.ptr, phrase.len)
+  puts("RESULT=#{r.comp_len}:#{r.hash}")
+  0
+end

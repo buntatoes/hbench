@@ -1,0 +1,248 @@
+const op_char: U8 = 0
+const op_range: U8 = 1
+const op_any: U8 = 2
+const op_split: U8 = 3
+const op_jmp: U8 = 4
+const op_match: U8 = 5
+
+const num_states: Usize = 29
+const num_lines: U32 = 400000
+const line_len: Usize = 64
+
+struct Inst
+  op: U8
+  c1: U8
+  c2: U8
+  pad: U8
+  x: U16
+  y: U16
+end
+
+struct NfaResult
+  matches: U64
+  checksum: U64
+end
+
+@[nogc]
+def splitmix64(st: Ptr[U64]) -> U64
+  s: U64 = st[0] + 11400714819323198485
+  st[0] = s
+  z = s
+  z = (z ^ (z >> 30)) * 13787848793156543929
+  z = (z ^ (z >> 27)) * 10723151780598845931
+  z ^ (z >> 31)
+end
+
+@[nogc]
+def add_state(
+  prog: Ptr[Inst],
+  list: Ptr[U16],
+  len_ptr: Ptr[U32],
+  visited: Ptr[U32],
+  gen: U32,
+  pc: U16
+) -> Void
+  stack = StaticArray[U16, 64].zero()
+  sp: Usize = 0
+  stack[sp] = pc
+  sp += 1
+  while sp > 0
+    sp -= 1
+    s = stack[sp]
+    si = s.to_usize
+    if visited[si] == gen
+      next
+    end
+    visited[si] = gen
+    inst = prog[si]
+    if inst.op == op_split
+      stack[sp] = inst.y
+      sp += 1
+      stack[sp] = inst.x
+      sp += 1
+    elsif inst.op == op_jmp
+      stack[sp] = inst.x
+      sp += 1
+    else
+      idx = len_ptr[0].to_usize
+      list[idx] = s
+      len_ptr[0] = (idx + 1).to_u32
+    end
+  end
+end
+
+@[nogc]
+def nfa_match(prog: Ptr[Inst], line: Ptr[U8], visited: Ptr[U32], gen_ptr: Ptr[U32]) -> Bool
+  cur = StaticArray[U16, 29].zero()
+  nxt = StaticArray[U16, 29].zero()
+  cur_len_arr = StaticArray[U32, 1].zero()
+  nxt_len_arr = StaticArray[U32, 1].zero()
+
+  gen = gen_ptr[0] + 1.to_u32
+  gen_ptr[0] = gen
+  add_state(prog, cur.as_slice.ptr, cur_len_arr.as_slice.ptr, visited, gen, 0.to_u16)
+
+  i: Usize = 0
+  while i < line_len
+    ch = line[i]
+    nxt_len_arr[0] = 0.to_u32
+    gen = gen_ptr[0] + 1.to_u32
+    gen_ptr[0] = gen
+    clen = cur_len_arr[0].to_usize
+    k: Usize = 0
+    while k < clen
+      s = cur[k]
+      inst = prog[s.to_usize]
+      if inst.op == op_match
+        return true
+      elsif inst.op == op_char
+        if ch == inst.c1
+          add_state(prog, nxt.as_slice.ptr, nxt_len_arr.as_slice.ptr, visited, gen, s + 1.to_u16)
+        end
+      elsif inst.op == op_range
+        if ch >= inst.c1 and ch <= inst.c2
+          add_state(prog, nxt.as_slice.ptr, nxt_len_arr.as_slice.ptr, visited, gen, s + 1.to_u16)
+        end
+      elsif inst.op == op_any
+        add_state(prog, nxt.as_slice.ptr, nxt_len_arr.as_slice.ptr, visited, gen, s + 1.to_u16)
+      end
+      k += 1
+    end
+    nlen = nxt_len_arr[0].to_usize
+    cur_len_arr[0] = nxt_len_arr[0]
+    k = 0
+    while k < nlen
+      cur[k] = nxt[k]
+      k += 1
+    end
+    if nlen == 0
+      return false
+    end
+    i += 1
+  end
+
+  clen = cur_len_arr[0].to_usize
+  k: Usize = 0
+  while k < clen
+    if prog[cur[k].to_usize].op == op_match
+      return true
+    end
+    k += 1
+  end
+  false
+end
+
+@[nogc]
+def run_nfa(hex: Ptr[U8]) -> NfaResult
+  sprog = Heap.alloc_slice[Inst](num_states)
+  defer Heap.free_slice(sprog)
+  p = sprog.ptr
+  p[0]  = Inst.new(op_split, 0, 0, 0, 3, 1)
+  p[1]  = Inst.new(op_any,   0, 0, 0, 0, 0)
+  p[2]  = Inst.new(op_jmp,   0, 0, 0, 0, 0)
+  p[3]  = Inst.new(op_split, 0, 0, 0, 4, 8)
+  p[4]  = Inst.new(op_char,  101, 0, 0, 0, 0)
+  p[5]  = Inst.new(op_char,  114, 0, 0, 0, 0)
+  p[6]  = Inst.new(op_char,  114, 0, 0, 0, 0)
+  p[7]  = Inst.new(op_jmp,   0, 0, 0, 12, 0)
+  p[8]  = Inst.new(op_char,  119, 0, 0, 0, 0)
+  p[9]  = Inst.new(op_char,  97,  0, 0, 0, 0)
+  p[10] = Inst.new(op_char,  114, 0, 0, 0, 0)
+  p[11] = Inst.new(op_char,  110, 0, 0, 0, 0)
+  p[12] = Inst.new(op_range, 48, 57, 0, 0, 0)
+  p[13] = Inst.new(op_split, 0, 0, 0, 12, 14)
+  p[14] = Inst.new(op_char,  58, 0, 0, 0, 0)
+  p[15] = Inst.new(op_range, 97, 122, 0, 0, 0)
+  p[16] = Inst.new(op_split, 0, 0, 0, 15, 17)
+  p[17] = Inst.new(op_split, 0, 0, 0, 18, 21)
+  p[18] = Inst.new(op_char,  100, 0, 0, 0, 0)
+  p[19] = Inst.new(op_char,  120, 0, 0, 0, 0)
+  p[20] = Inst.new(op_jmp,   0, 0, 0, 23, 0)
+  p[21] = Inst.new(op_char,  118, 0, 0, 0, 0)
+  p[22] = Inst.new(op_char,  107, 0, 0, 0, 0)
+  p[23] = Inst.new(op_split, 0, 0, 0, 24, 26)
+  p[24] = Inst.new(op_range, 48, 57, 0, 0, 0)
+  p[25] = Inst.new(op_jmp,   0, 0, 0, 27, 0)
+  p[26] = Inst.new(op_range, 97, 102, 0, 0, 0)
+  p[27] = Inst.new(op_split, 0, 0, 0, 23, 28)
+  p[28] = Inst.new(op_match, 0, 0, 0, 0, 0)
+
+  line = StaticArray[U8, 64].zero()
+  visited = StaticArray[U32, 29].zero()
+  gen_arr = StaticArray[U32, 1].zero()
+  rng_arr = StaticArray[U64, 1].zero()
+  rng_arr[0] = 0xCAFEBABE12345678.to_u64
+
+  matches: U64 = 0
+  checksum: U64 = 14695981039346656037
+
+  idx: U32 = 0
+  while idx < num_lines
+    r0 = splitmix64(rng_arr.as_slice.ptr)
+    r1 = splitmix64(rng_arr.as_slice.ptr)
+    i: Usize = 0
+    while i < line_len
+      line[i] = (97 + ((r0 + i.to_u64 * 7 + idx.to_u64) % 26)).to_u8
+      i += 1
+    end
+
+    pos = (r0 & 31).to_usize
+    kind = ((r0 >> 8) & 7).to_u32
+    if kind < 5.to_u32
+      if (kind & 1.to_u32) == 0.to_u32
+        line[pos] = 101.to_u8; pos += 1
+        line[pos] = 114.to_u8; pos += 1
+        line[pos] = 114.to_u8; pos += 1
+      else
+        line[pos] = 119.to_u8; pos += 1
+        line[pos] = 97.to_u8;  pos += 1
+        line[pos] = 114.to_u8; pos += 1
+        line[pos] = 110.to_u8; pos += 1
+      end
+      line[pos] = (48 + (r1 % 10)).to_u8; pos += 1
+      line[pos] = (48 + ((r1 >> 4) % 10)).to_u8; pos += 1
+      if kind == 4.to_u32
+        line[pos] = 95.to_u8
+      else
+        line[pos] = 58.to_u8
+      end
+      pos += 1
+      line[pos] = 115.to_u8; pos += 1
+      line[pos] = 104.to_u8; pos += 1
+      line[pos] = 100.to_u8; pos += 1
+      if (r1 & 3) == 0
+        line[pos] = 100.to_u8; pos += 1
+        line[pos] = 120.to_u8; pos += 1
+      elsif (r1 & 3) == 1
+        line[pos] = 118.to_u8; pos += 1
+        line[pos] = 107.to_u8; pos += 1
+      else
+        line[pos] = 103.to_u8; pos += 1
+        line[pos] = 108.to_u8; pos += 1
+      end
+      line[pos] = hex[((r1 >> 8) & 15).to_usize]; pos += 1
+      line[pos] = hex[((r1 >> 12) & 15).to_usize]; pos += 1
+    end
+
+    if nfa_match(p, line.as_slice.ptr, visited.as_slice.ptr, gen_arr.as_slice.ptr)
+      matches += 1
+      checksum = (checksum ^ idx.to_u64) * 1099511628211
+    end
+    idx += 1
+  end
+
+  NfaResult.new(matches, checksum)
+end
+
+def main() -> I32
+  hex_s = "0123456789abcdef"
+  hbuf = StaticArray[U8, 16].zero()
+  i: Usize = 0
+  while i < 16
+    hbuf[i] = hex_s[i]
+    i += 1
+  end
+  r = run_nfa(hbuf.as_slice.ptr)
+  puts("RESULT=#{r.matches}:#{r.checksum}")
+  0
+end
