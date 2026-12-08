@@ -84,6 +84,14 @@ def get_compile_specs(cc: str) -> dict[str, dict]:
             "debug": lambda src, out: ["hlc", "-O0", str(src), "-o", str(out)],
             "release": lambda src, out: ["hlc", "-O3", str(src), "-o", str(out)],
         },
+        "h_c": {
+            "label": "H (hlc --backend c)",
+            "ext": "hln",
+            "tool": "hlc",
+            "version_cmd": ["hlc", "--version"],
+            "debug": lambda src, out: ["hlc", "--backend", "c", "-O0", str(src), "-o", str(out)],
+            "release": lambda src, out: ["hlc", "--backend", "c", "-O3", str(src), "-o", str(out)],
+        },
     }
 
 
@@ -118,7 +126,12 @@ def gen_c_scale(units: int) -> str:
             f"  return acc ^ n.b;\n"
             f"}}\n"
         )
-    parts.append("int main(void) {\n  uint64_t h = 0x9E3779B97F4A7C15ULL;")
+    parts.append(
+        "int main(int argc, char **argv) {\n"
+        "  (void)argv;\n"
+        "  uint64_t h = 0x9E3779B97F4A7C15ULL;\n"
+        "  if (argc > 999999) h += 1ULL;"
+    )
     for i in range(units):
         parts.append(f"  h ^= eval_{i}(h + {i}ULL);")
     parts.append('  printf("RESULT=%016llx\\n", (unsigned long long)h);\n  return 0;\n}\n')
@@ -154,8 +167,12 @@ def gen_h_scale(units: int) -> str:
         )
     parts.append(
         'extern "C" def printf(fmt: Ptr[U8], v: U64) -> I32 = "printf"\n'
+        'extern "C" def hl_argc() -> I32 = "hl_argc"\n'
         "def main() -> I32\n"
         "  h: U64 = 0x9E3779B97F4A7C15\n"
+        "  if hl_argc() > 999999\n"
+        "    h = h + 1\n"
+        "  end\n"
     )
     for i in range(units):
         parts.append(f"  h = h ^ eval_{i}(h + {i}.to_u64)")
@@ -164,7 +181,7 @@ def gen_h_scale(units: int) -> str:
 
 
 def gen_v_scale(units: int) -> str:
-    parts = ["module main\n"]
+    parts = ["module main\nimport os\n"]
     for i in range(units):
         c1 = (i * 2654435761 + 17) & 0xFFFFFFFF
         c2 = (i * 2246822519 + 31) & 0xFFFFFFFF
@@ -188,7 +205,7 @@ def gen_v_scale(units: int) -> str:
             f"  return acc ^ n.b\n"
             f"}}\n"
         )
-    parts.append("fn main() {\n  mut h := u64(0x9E3779B97F4A7C15)")
+    parts.append("fn main() {\n  mut h := u64(0x9E3779B97F4A7C15)\n  if os.args.len > 999999 { h += 1 }")
     for i in range(units):
         parts.append(f"  h ^= eval_{i}(h + u64({i}))")
     parts.append("  println('RESULT=${h:016x}')\n}\n")
@@ -196,7 +213,7 @@ def gen_v_scale(units: int) -> str:
 
 
 def gen_go_scale(units: int) -> str:
-    parts = ['package main\n\nimport "fmt"\n']
+    parts = ['package main\n\nimport (\n\t"fmt"\n\t"os"\n)\n']
     for i in range(units):
         c1 = (i * 2654435761 + 17) & 0xFFFFFFFF
         c2 = (i * 2246822519 + 31) & 0xFFFFFFFF
@@ -220,7 +237,7 @@ def gen_go_scale(units: int) -> str:
             f"  return acc ^ n.b\n"
             f"}}\n"
         )
-    parts.append("func main() {\n  var h uint64 = 0x9E3779B97F4A7C15")
+    parts.append("func main() {\n  var h uint64 = 0x9E3779B97F4A7C15\n  if len(os.Args) > 999999 { h += 1 }")
     for i in range(units):
         parts.append(f"  h ^= eval_{i}(h + {i})")
     parts.append('  fmt.Printf("RESULT=%016x\\n", h)\n}\n')
@@ -248,7 +265,7 @@ def gen_rs_scale(units: int) -> str:
             f"  acc ^ n.b\n"
             f"}}\n"
         )
-    parts.append("fn main() {\n  let mut h: u64 = 0x9E3779B97F4A7C15;")
+    parts.append("fn main() {\n  let mut h: u64 = 0x9E3779B97F4A7C15;\n  if std::env::args().len() > 999999 { h = h.wrapping_add(1); }")
     for i in range(units):
         parts.append(f"  h ^= eval_{i}(h.wrapping_add({i}u64));")
     parts.append('  println!("RESULT={:016x}", h);\n}\n')
@@ -259,6 +276,7 @@ GENERATORS = {
     "c": gen_c_scale,
     "clang": gen_c_scale,
     "h": gen_h_scale,
+    "h_c": gen_h_scale,
     "v": gen_v_scale,
     "go": gen_go_scale,
     "rs": gen_rs_scale,
@@ -274,7 +292,7 @@ def warm_go_stdlib(gocache: Path, base_env: dict[str, str]) -> None:
     with tempfile.TemporaryDirectory(prefix="hbench_gowarm_") as td:
         src = Path(td) / "warm.go"
         out = Path(td) / "warm"
-        src.write_text('package main\nimport "fmt"\nfunc main() { fmt.Println("ok") }\n', encoding="utf-8")
+        src.write_text('package main\nimport ("fmt"; "os")\nfunc main() { fmt.Println(len(os.Args)) }\n', encoding="utf-8")
         subprocess.run(["go", "build", "-o", str(out), str(src)], env=env, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         subprocess.run(["go", "build", "-gcflags=all=-N -l", "-o", str(out), str(src)], env=env, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
@@ -297,7 +315,7 @@ def measure_compile(
         env["GOCACHE"] = str(gocache)
 
     raw_src = src_path.read_text(encoding="utf-8")
-    comment_pfx = "#" if lang == "h" else "//"
+    comment_pfx = "#" if lang in ("h", "h_c") else "//"
     samples: list[float] = []
     result_line = ""
 
@@ -332,7 +350,7 @@ def measure_compile(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Benchmark compile times across C, V, Go, Rust, and H.")
-    parser.add_argument("--langs", default="c,v,go,rs,h", help="Comma-separated languages (c,clang,v,go,rs,h)")
+    parser.add_argument("--langs", default="c,clang,v,go,rs,h,h_c", help="Comma-separated languages (c,clang,v,go,rs,h,h_c)")
     parser.add_argument("--cc", default="gcc", help="C compiler for 'c' (default: gcc)")
     parser.add_argument("--mode", choices=["debug", "release", "both"], default="both", help="Compile profile")
     parser.add_argument("--suite", choices=["existing", "scale", "both"], default="both", help="Workload set")

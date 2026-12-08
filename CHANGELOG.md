@@ -38,29 +38,29 @@ Recorded across 3 independent passes of `python3 scripts/run.py --langs c,c3,rs,
 
 ### Compile-Time Scaling Sample Run (Linux x86_64, 3 Ascending Sweeps)
 
-Recorded across 3 ascending sweeps of `python3 scripts/bench_compile.py --langs c,v,go,rs,h --mode both --suite scale --scales 10,50,125,250,500,1000 --warmup 1 --runs 1` (each unit emits 1 distinct 3-field `u64` struct, 1 branching bitwise loop function, and 1 dispatch call in `main`; exact `RESULT=` parity verified on every scale and sweep). Compilers: `gcc 16.2.1`, `V 0.5.3` (`-nocache`), `go 1.27.4` (pre-warmed stdlib `GOCACHE`), `rustc 1.100.1`, `hlc 0.3.3`.
+Recorded across 3 ascending sweeps of `python3 scripts/bench_compile.py --langs c,clang,v,go,rs,h,h_c --mode both --suite scale --scales 10,50,125,250,500,1000 --warmup 1 --runs 1` (each unit emits 1 distinct 3-field `u64` struct, 1 branching bitwise loop function, and 1 dispatch call in `main`, seeded from runtime `argc`/`os.Args`/`hl_argc()` so `-O3` cannot constant-fold the call chain; exact `RESULT=` parity verified on every scale and sweep). Compilers: `gcc 16.2.1`, `clang 23.1.5`, `V 0.5.3` (`-nocache`), `go 1.27.4` (pre-warmed stdlib `GOCACHE`), `rustc 1.100.1`, `hlc 0.3.3` (LLVM and `--backend c`).
 
-**Debug (`gcc -O0`, `v -nocache`, `go build -gcflags=all=-N -l`, `rustc -C opt-level=0`, `hlc -O0`):**
+**Debug (`gcc -O0`, `clang -O0`, `v -nocache`, `go build -gcflags=all=-N -l`, `rustc -C opt-level=0`, `hlc -O0`, `hlc --backend c -O0`):**
 
-| Scale | Units | C (`gcc`) | V (`v`) | Go (`go`) | Rust (`rustc`) | H (`hlc`) |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `200 LOC` | 10 | 35.2 ms | 239.1 ms | 135.8 ms | 53.3 ms | 29.3 ms |
-| `1k LOC` | 50 | 55.5 ms | 265.1 ms | 137.6 ms | 72.7 ms | 35.3 ms |
-| `2.5k LOC` | 125 | 94.2 ms | 301.6 ms | 149.8 ms | 102.4 ms | 50.0 ms |
-| `5k LOC` | 250 | 154.2 ms | 371.9 ms | 166.7 ms | 158.2 ms | 74.1 ms |
-| `10k LOC` | 500 | 280.6 ms | 523.2 ms | 213.5 ms | 275.8 ms | 129.9 ms |
-| `20k LOC` | 1000 | 542.2 ms | 833.5 ms | 293.7 ms | 513.5 ms | 261.8 ms |
+| Scale | Units | C (`gcc`) | C (`clang`) | V (`v`) | Go (`go`) | Rust (`rustc`) | H (`hlc`) | H (`--backend c`) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `200 LOC` | 10 | 35.4 ms | 43.2 ms | 301.2 ms | 131.1 ms | 56.9 ms | 28.0 ms | 54.9 ms |
+| `1k LOC` | 50 | 53.6 ms | 48.7 ms | 321.9 ms | 137.2 ms | 74.5 ms | 34.9 ms | 93.4 ms |
+| `2.5k LOC` | 125 | 94.2 ms | 60.1 ms | 358.4 ms | 151.0 ms | 108.4 ms | 48.7 ms | 164.7 ms |
+| `5k LOC` | 250 | 152.9 ms | 76.3 ms | 435.2 ms | 168.8 ms | 162.0 ms | 73.3 ms | 288.8 ms |
+| `10k LOC` | 500 | 275.7 ms | 113.1 ms | 578.6 ms | 210.0 ms | 277.3 ms | 129.7 ms | 548.7 ms |
+| `20k LOC` | 1000 | 529.1 ms | 187.1 ms | 888.6 ms | 289.6 ms | 507.2 ms | 254.7 ms | 1075.3 ms |
 
-**Release (`gcc -O3`, `v -nocache -prod`, `go build`, `rustc -C opt-level=3`, `hlc -O3`):**
+**Release (`gcc -O3`, `clang -O3`, `v -nocache -prod`, `go build`, `rustc -C opt-level=3`, `hlc -O3`, `hlc --backend c -O3`):**
 
-| Scale | Units | C (`gcc`) | V (`v`) | Go (`go`) | Rust (`rustc`) | H (`hlc`) |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `200 LOC` | 10 | 44.3 ms | 930.7 ms | 139.6 ms | 63.5 ms | 36.0 ms |
-| `1k LOC` | 50 | 87.5 ms | 995.8 ms | 150.2 ms | 98.5 ms | 62.8 ms |
-| `2.5k LOC` | 125 | 171.8 ms | 1156.0 ms | 177.1 ms | 179.9 ms | 116.2 ms |
-| `5k LOC` | 250 | 916.9 ms | 1952.4 ms | 226.4 ms | 372.4 ms | 205.1 ms |
-| `10k LOC` | 500 | 1851.9 ms | 3099.3 ms | 348.3 ms | 1075.2 ms | 390.1 ms |
-| `20k LOC` | 1000 | 3868.1 ms | 5473.9 ms | 303.8 ms | 4027.3 ms | 800.8 ms |
+| Scale | Units | C (`gcc`) | C (`clang`) | V (`v`) | Go (`go`) | Rust (`rustc`) | H (`hlc`) | H (`--backend c`) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `200 LOC` | 10 | 62.5 ms | 63.0 ms | 965.7 ms | 136.9 ms | 90.5 ms | 47.6 ms | 79.6 ms |
+| `1k LOC` | 50 | 175.1 ms | 131.7 ms | 1109.2 ms | 147.6 ms | 188.1 ms | 127.1 ms | 198.6 ms |
+| `2.5k LOC` | 125 | 402.0 ms | 284.7 ms | 1421.2 ms | 176.3 ms | 414.4 ms | 259.3 ms | 432.6 ms |
+| `5k LOC` | 250 | 907.6 ms | 588.9 ms | 1991.4 ms | 221.8 ms | 876.5 ms | 553.0 ms | 956.8 ms |
+| `10k LOC` | 500 | 1833.7 ms | 1406.0 ms | 3115.1 ms | 342.7 ms | 2366.5 ms | 1356.3 ms | 1927.2 ms |
+| `20k LOC` | 1000 | 3911.4 ms | 4098.6 ms | 5726.6 ms | 302.3 ms | 8070.3 ms | 4088.1 ms | 4105.1 ms |
 
 ## [0.1.0] - 2026-12-06
 
