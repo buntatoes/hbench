@@ -5,6 +5,7 @@ All notable changes and recorded benchmark samples for `hbench` are documented i
 ## [Unreleased]
 
 ### Added
+- Compile-time scaling benchmark harness (`scripts/bench_compile.py`) comparing **C (`gcc`/`clang`)**, **V (`v`)**, **Go (`go`)**, **Rust (`rustc`)**, and **H (`hlc`)** across both existing `hbench` kernels and generated multi-thousand-line workloads (`200` to `20,000` LOC) with mandatory `RESULT=` parity verification.
 - 5 new cross-language benchmarks (`benchmarks/11_fft` through `benchmarks/15_regex_nfa`) with deterministic `RESULT=` parity verification:
   - `11_fft` — In-place radix-2 Cooley-Tukey 1D FFT (`N = 262,144`, `12` passes)
   - `12_raytrace` — 3D sphere + checkerboard plane ray tracer (`512x512`, shadow rays, up to 4 reflection bounces)
@@ -34,6 +35,32 @@ Recorded across 3 independent passes of `python3 scripts/run.py --langs c,c3,rs,
 | `13_lz77` | 45.42 ms | 56.43 ms | 43.58 ms | 42.51 ms | 58.76 ms | 56.09 ms | 90.15 ms | 43.80 ms | `RESULT=1843973:6235489784869813101` |
 | `14_blake3` | 132.78 ms | 245.10 ms | 154.92 ms | 146.03 ms | 132.71 ms | 381.84 ms | 1280.71 ms | 142.05 ms | `RESULT=4ec337e3aad2c0aaa15e0b62f2e7d10c41aba0c3a4fa48f439e41c686e797ca7` |
 | `15_regex_nfa` | 378.80 ms | 279.16 ms | 375.00 ms | 249.99 ms | 380.17 ms | 432.81 ms | 431.65 ms | 340.31 ms | `RESULT=99806:12534607399846086761` |
+
+### Compile-Time Scaling Sample Run (Linux x86_64, 3 Ascending Sweeps)
+
+Recorded across 3 ascending sweeps of `python3 scripts/bench_compile.py --langs c,v,go,rs,h --mode both --suite scale --scales 10,50,125,250,500,1000 --warmup 1 --runs 1` (each unit emits 1 distinct 3-field `u64` struct, 1 branching bitwise loop function, and 1 dispatch call in `main`; exact `RESULT=` parity verified on every scale and sweep). Compilers: `gcc 16.2.1`, `V 0.5.3` (`-nocache`), `go 1.27.4` (pre-warmed stdlib `GOCACHE`), `rustc 1.100.1`, `hlc 0.3.3`.
+
+**Debug (`gcc -O0`, `v -nocache`, `go build -gcflags=all=-N -l`, `rustc -C opt-level=0`, `hlc -O0`):**
+
+| Scale | Units | C (`gcc`) | V (`v`) | Go (`go`) | Rust (`rustc`) | H (`hlc`) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `200 LOC` | 10 | 35.2 ms | 239.1 ms | 135.8 ms | 53.3 ms | 29.3 ms |
+| `1k LOC` | 50 | 55.5 ms | 265.1 ms | 137.6 ms | 72.7 ms | 35.3 ms |
+| `2.5k LOC` | 125 | 94.2 ms | 301.6 ms | 149.8 ms | 102.4 ms | 50.0 ms |
+| `5k LOC` | 250 | 154.2 ms | 371.9 ms | 166.7 ms | 158.2 ms | 74.1 ms |
+| `10k LOC` | 500 | 280.6 ms | 523.2 ms | 213.5 ms | 275.8 ms | 129.9 ms |
+| `20k LOC` | 1000 | 542.2 ms | 833.5 ms | 293.7 ms | 513.5 ms | 261.8 ms |
+
+**Release (`gcc -O3`, `v -nocache -prod`, `go build`, `rustc -C opt-level=3`, `hlc -O3`):**
+
+| Scale | Units | C (`gcc`) | V (`v`) | Go (`go`) | Rust (`rustc`) | H (`hlc`) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `200 LOC` | 10 | 44.3 ms | 930.7 ms | 139.6 ms | 63.5 ms | 36.0 ms |
+| `1k LOC` | 50 | 87.5 ms | 995.8 ms | 150.2 ms | 98.5 ms | 62.8 ms |
+| `2.5k LOC` | 125 | 171.8 ms | 1156.0 ms | 177.1 ms | 179.9 ms | 116.2 ms |
+| `5k LOC` | 250 | 916.9 ms | 1952.4 ms | 226.4 ms | 372.4 ms | 205.1 ms |
+| `10k LOC` | 500 | 1851.9 ms | 3099.3 ms | 348.3 ms | 1075.2 ms | 390.1 ms |
+| `20k LOC` | 1000 | 3868.1 ms | 5473.9 ms | 303.8 ms | 4027.3 ms | 800.8 ms |
 
 ## [0.1.0] - 2026-12-06
 
