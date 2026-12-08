@@ -1,0 +1,300 @@
+import "std/thread" as thread
+
+extern "C" def c_sqrt(x: F64) -> F64 = "sqrt"
+extern "C" def c_floor(x: F64) -> F64 = "floor"
+
+const width: I32 = 1024
+const height: I32 = 1024
+const aa: I32 = 4
+const num_threads: I32 = 16
+
+struct Vec3
+  x: F64
+  y: F64
+  z: F64
+end
+
+struct Sphere
+  center: Vec3
+  radius: F64
+  color: Vec3
+  refl: F64
+end
+
+struct HitInfo
+  hit: Bool
+  t: F64
+  n: Vec3
+  col: Vec3
+  refl: F64
+end
+
+@[nogc]
+def vadd(a: Vec3, b: Vec3) -> Vec3
+  Vec3.new(a.x + b.x, a.y + b.y, a.z + b.z)
+end
+
+@[nogc]
+def vsub(a: Vec3, b: Vec3) -> Vec3
+  Vec3.new(a.x - b.x, a.y - b.y, a.z - b.z)
+end
+
+@[nogc]
+def vmul(a: Vec3, s: F64) -> Vec3
+  Vec3.new(a.x * s, a.y * s, a.z * s)
+end
+
+@[nogc]
+def vdot(a: Vec3, b: Vec3) -> F64
+  a.x * b.x + a.y * b.y + a.z * b.z
+end
+
+@[nogc]
+def vnorm(a: Vec3) -> Vec3
+  inv = 1.0 / c_sqrt(vdot(a, a))
+  vmul(a, inv)
+end
+
+@[nogc]
+def intersect_scene(spheres: Ptr[Sphere], ro: Vec3, rd: Vec3) -> HitInfo
+  best_t: F64 = 1000000000000000000000000000000.0
+  hit = false
+  n = Vec3.new(0.0, 0.0, 0.0)
+  col = Vec3.new(0.0, 0.0, 0.0)
+  refl: F64 = 0.0
+
+  i: Usize = 0
+  while i < 6
+    sp = spheres[i]
+    oc = vsub(ro, sp.center)
+    b = vdot(oc, rd)
+    c = vdot(oc, oc) - sp.radius * sp.radius
+    disc = b * b - c
+    if disc > 0.0
+      s = c_sqrt(disc)
+      t = -b - s
+      if t < 0.0001
+        t = -b + s
+      end
+      if t > 0.0001 and t < best_t
+        best_t = t
+        p = vadd(ro, vmul(rd, t))
+        n = vmul(vsub(p, sp.center), 1.0 / sp.radius)
+        col = sp.color
+        refl = sp.refl
+        hit = true
+      end
+    end
+    i += 1
+  end
+
+  if rd.y < -0.000001 or rd.y > 0.000001
+    t = (-1.0 - ro.y) / rd.y
+    if t > 0.0001 and t < best_t
+      best_t = t
+      p = vadd(ro, vmul(rd, t))
+      cx = c_floor(p.x * 1.5).to_i32
+      cz = c_floor(p.z * 1.5).to_i32
+      chk = (cx + cz) & 1
+      n = Vec3.new(0.0, 1.0, 0.0)
+      if chk != 0
+        col = Vec3.new(0.85, 0.85, 0.85)
+      else
+        col = Vec3.new(0.20, 0.22, 0.26)
+      end
+      refl = 0.20
+      hit = true
+    end
+  end
+
+  HitInfo.new(hit, best_t, n, col, refl)
+end
+
+@[nogc]
+def in_shadow(spheres: Ptr[Sphere], p: Vec3, ldir: Vec3, max_d: F64) -> Bool
+  i: Usize = 0
+  while i < 6
+    sp = spheres[i]
+    oc = vsub(p, sp.center)
+    b = vdot(oc, ldir)
+    c = vdot(oc, oc) - sp.radius * sp.radius
+    disc = b * b - c
+    if disc > 0.0
+      s = c_sqrt(disc)
+      t = -b - s
+      if t > 0.0001 and t < max_d
+        return true
+      end
+    end
+    i += 1
+  end
+  false
+end
+
+@[nogc]
+def trace_ray(spheres: Ptr[Sphere], ro_in: Vec3, rd_in: Vec3) -> Vec3
+  light_pos = Vec3.new(4.0, 6.0, -1.0)
+  ro = ro_in
+  rd = rd_in
+  accum = Vec3.new(0.0, 0.0, 0.0)
+  weight: F64 = 1.0
+
+  bounce: I32 = 0
+  while bounce < 4
+    h = intersect_scene(spheres, ro, rd)
+    if !h.hit
+      sky = 0.5 * (rd.y + 1.0)
+      bg = Vec3.new(0.15 + 0.35 * sky, 0.25 + 0.45 * sky, 0.45 + 0.50 * sky)
+      accum = vadd(accum, vmul(bg, weight))
+      break
+    end
+
+    p = vadd(ro, vmul(rd, h.t))
+    to_l = vsub(light_pos, p)
+    ldist = c_sqrt(vdot(to_l, to_l))
+    ldir = vmul(to_l, 1.0 / ldist)
+
+    diff: F64 = 0.0
+    spec: F64 = 0.0
+    if !in_shadow(spheres, vadd(p, vmul(h.n, 0.0001)), ldir, ldist)
+      ndl = vdot(h.n, ldir)
+      if ndl > 0.0
+        diff = ndl
+        hvec = vnorm(vsub(ldir, rd))
+        ndh = vdot(h.n, hvec)
+        if ndh > 0.0
+          p2 = ndh * ndh
+          p4 = p2 * p2
+          p8 = p4 * p4
+          p16 = p8 * p8
+          spec = p16 * p16 * 0.6
+        end
+      end
+    end
+
+    shade = 0.14 + 0.86 * diff
+    local_c = Vec3.new(h.col.x * shade + spec, h.col.y * shade + spec, h.col.z * shade + spec)
+    accum = vadd(accum, vmul(local_c, weight * (1.0 - h.refl)))
+    weight = weight * h.refl
+    if weight < 0.01
+      break
+    end
+
+    rdn = vdot(rd, h.n)
+    rd = vnorm(vsub(rd, vmul(h.n, 2.0 * rdn)))
+    ro = vadd(p, vmul(h.n, 0.0001))
+    bounce += 1
+  end
+  accum
+end
+
+@[nogc]
+def clamp01(v: F64) -> F64
+  if v > 1.0
+    return 1.0
+  end
+  if v < 0.0
+    return 0.0
+  end
+  v
+end
+
+@[nogc]
+def ray_worker(tid: I32, sp: Ptr[Sphere], row_r: Ptr[F64], row_g: Ptr[F64], row_b: Ptr[F64]) -> Void
+  cam = Vec3.new(0.0, 0.35, 1.2)
+  inv_aa = 1.0 / (aa * aa).to_f64
+  y = tid
+  while y < height
+    rr: F64 = 0.0
+    rg: F64 = 0.0
+    rb: F64 = 0.0
+    x: I32 = 0
+    while x < width
+      pr: F64 = 0.0
+      pg: F64 = 0.0
+      pb: F64 = 0.0
+      sy: I32 = 0
+      while sy < aa
+        v = 1.0 - 2.0 * (y.to_f64 + (sy.to_f64 + 0.5) / aa.to_f64) / height.to_f64
+        sx: I32 = 0
+        while sx < aa
+          u = 2.0 * (x.to_f64 + (sx.to_f64 + 0.5) / aa.to_f64) / width.to_f64 - 1.0
+          rd = vnorm(Vec3.new(u, v, -1.6))
+          c = trace_ray(sp, cam, rd)
+          pr += clamp01(c.x)
+          pg += clamp01(c.y)
+          pb += clamp01(c.z)
+          sx += 1
+        end
+        sy += 1
+      end
+      rr += pr * inv_aa
+      rg += pg * inv_aa
+      rb += pb * inv_aa
+      x += 1
+    end
+    yu = y.to_usize
+    row_r[yu] = rr
+    row_g[yu] = rg
+    row_b[yu] = rb
+    y += num_threads
+  end
+end
+
+def spawn_ray_worker(tid: I32, sp: Ptr[Sphere], row_r: Ptr[F64], row_g: Ptr[F64], row_b: Ptr[F64]) -> Thread
+  thread.spawn(fn() -> Void do
+    ray_worker(tid, sp, row_r, row_g, row_b)
+  end)
+end
+
+def main() -> I32
+  ss = Heap.alloc_slice[Sphere](6)
+  defer Heap.free_slice(ss)
+  sp = ss.ptr
+  sp[0] = Sphere.new(Vec3.new(0.0, 0.0, -4.5), 1.0, Vec3.new(0.90, 0.25, 0.20), 0.35)
+  sp[1] = Sphere.new(Vec3.new(-2.1, -0.2, -5.2), 0.8, Vec3.new(0.20, 0.85, 0.30), 0.25)
+  sp[2] = Sphere.new(Vec3.new(2.0, 0.1, -5.0), 0.9, Vec3.new(0.20, 0.45, 0.95), 0.45)
+  sp[3] = Sphere.new(Vec3.new(-0.8, 1.2, -6.2), 0.7, Vec3.new(0.95, 0.85, 0.20), 0.30)
+  sp[4] = Sphere.new(Vec3.new(1.1, -0.4, -3.2), 0.45, Vec3.new(0.85, 0.30, 0.90), 0.50)
+  sp[5] = Sphere.new(Vec3.new(-1.2, -0.55, -3.4), 0.35, Vec3.new(0.25, 0.90, 0.90), 0.40)
+
+  srr = Heap.alloc_slice[F64](height.to_usize)
+  srg = Heap.alloc_slice[F64](height.to_usize)
+  srb = Heap.alloc_slice[F64](height.to_usize)
+  defer Heap.free_slice(srr)
+  defer Heap.free_slice(srg)
+  defer Heap.free_slice(srb)
+  rr = srr.ptr
+  rg = srg.ptr
+  rb = srb.ptr
+
+  threads = Array[Thread].new()
+  t: I32 = 0
+  while t < num_threads
+    threads.push(spawn_ray_worker(t, sp, rr, rg, rb))
+    t += 1
+  end
+
+  ti: Usize = 0
+  while ti < num_threads.to_usize
+    _ = threads[ti].join()
+    ti += 1
+  end
+
+  sum_r: F64 = 0.0
+  sum_g: F64 = 0.0
+  sum_b: F64 = 0.0
+  y: Usize = 0
+  while y < height.to_usize
+    sum_r += rr[y]
+    sum_g += rg[y]
+    sum_b += rb[y]
+    y += 1
+  end
+
+  qr = (sum_r * 100.0 + 0.5).to_i64
+  qg = (sum_g * 100.0 + 0.5).to_i64
+  qb = (sum_b * 100.0 + 0.5).to_i64
+  puts("RESULT=#{qr}:#{qg}:#{qb}")
+  0
+end

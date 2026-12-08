@@ -1,0 +1,103 @@
+import "std/thread" as thread
+
+const width: Usize = 4096
+const height: Usize = 4096
+const max_iter: I32 = 256
+const num_threads: Usize = 16
+
+struct WorkerOut
+  inside: U64
+  iters: U64
+  hash: U64
+end
+
+@[nogc]
+def mandel_worker(tid: Usize, img: Ptr[U8], outs: Ptr[WorkerOut]) -> Void
+  row_bytes = width >> 3
+  inv_w = 2.0 / width.to_f64
+  inv_h = 2.0 / height.to_f64
+  inside: U64 = 0
+  total_iters: U64 = 0
+  xor_hash: U64 = 0
+
+  y = tid
+  while y < height
+    ci = y.to_f64 * inv_h - 1.0
+    row_off = y * row_bytes
+    byte_acc: U8 = 0
+    rh: U64 = 14695981039346656037 ^ ((y + 1).to_u64 * 0x9E3779B97F4A7C15)
+    x: Usize = 0
+    while x < width
+      cr = x.to_f64 * inv_w - 1.5
+      zr: F64 = 0.0
+      zi: F64 = 0.0
+      iter: I32 = 0
+      while iter < max_iter
+        zr2 = zr * zr
+        zi2 = zi * zi
+        if zr2 + zi2 > 4.0
+          break
+        end
+        zi = 2.0 * zr * zi + ci
+        zr = zr2 - zi2 + cr
+        iter += 1
+      end
+      total_iters += iter.to_u64
+      byte_acc = byte_acc << 1
+      if iter == max_iter
+        byte_acc = byte_acc | 1
+        inside += 1
+      end
+      if (x & 7) == 7
+        img[row_off + (x >> 3)] = byte_acc
+        rh = (rh ^ byte_acc.to_u64) * 1099511628211
+        byte_acc = 0
+      end
+      x += 1
+    end
+    xor_hash = xor_hash ^ rh
+    y += num_threads
+  end
+
+  outs[tid] = WorkerOut.new(inside, total_iters, xor_hash)
+end
+
+def spawn_mandel_worker(tid: Usize, img: Ptr[U8], outs: Ptr[WorkerOut]) -> Thread
+  thread.spawn(fn() -> Void do
+    mandel_worker(tid, img, outs)
+  end)
+end
+
+def main() -> I32
+  row_bytes = width >> 3
+  total = row_bytes * height
+  img_sl = Heap.alloc_slice[U8](total)
+  defer Heap.free_slice(img_sl)
+  outs_sl = Heap.alloc_slice[WorkerOut](num_threads)
+  defer Heap.free_slice(outs_sl)
+
+  img = img_sl.ptr
+  outs = outs_sl.ptr
+
+  threads = Array[Thread].new()
+  t: Usize = 0
+  while t < num_threads
+    threads.push(spawn_mandel_worker(t, img, outs))
+    t += 1
+  end
+
+  inside: U64 = 0
+  iters: U64 = 0
+  hash: U64 = 0
+  t = 0
+  while t < num_threads
+    _ = threads[t].join()
+    inside += outs[t].inside
+    iters += outs[t].iters
+    hash = hash ^ outs[t].hash
+    t += 1
+  end
+
+  puts("RESULT=#{inside}:#{iters}:#{hash}")
+  0
+end

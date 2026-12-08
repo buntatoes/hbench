@@ -6,8 +6,15 @@ All notable changes and recorded benchmark samples for `hbench` are documented i
 
 ### Changed
 - Changed project license from MIT to MIT-CMU ([LICENSE](LICENSE)).
+- Added `-pthread` to the C compiler invocation and `--suite` (`all`, `st`, `mt`) suite selection to [`scripts/run.py`](scripts/run.py).
 
 ### Added
+- 5 multi-threaded cross-language benchmarks (`benchmarks/16_mt_mandelbrot` through `benchmarks/20_mt_binary_trees`) running 16 worker threads using each language's standard threading library (`pthread` in C, `std::thread` in C3, `std::thread::scope` in Rust, `core.thread` in D, `spawn` and `sync.WaitGroup` in V, `sync.WaitGroup` in Go, `System.Threading.Thread` in C#, and `std/thread` in H) with deterministic `RESULT=` parity verification:
+  - `16_mt_mandelbrot` — Row-striped `4096x4096` Mandelbrot fractal (`max_iter = 256`) with per-row FNV-1a checksum and total inside/iteration counts
+  - `17_mt_matmul` — Dense `1024x1024` `f64` (`i-k-j`) matrix multiplication split across 64-row blocks
+  - `18_mt_raytrace` — Row-striped `1024x1024` 3D sphere + checkerboard plane ray tracer (`4x4` subpixel sampling, up to 4 reflection bounces)
+  - `19_mt_blake3` — Parallel pure-language BLAKE3 hashing over `256 MiB` (`64` independent `4 MiB` Merkle trees)
+  - `20_mt_binary_trees` — Multi-threaded binary tree allocation churn (`depth 4..16`, `2` rounds across `16` threads; GC in H/D/V/Go/C# vs manual/RAII in C/C3/Rust)
 - Compile-time scaling benchmark harness (`scripts/bench_compile.py`) comparing **C (`gcc`/`clang`)**, **V (`v`)**, **Go (`go`)**, **Rust (`rustc`)**, and **H (`hlc`)** across both existing `hbench` kernels and generated multi-thousand-line workloads (`200` to `20,000` LOC) with mandatory `RESULT=` parity verification.
 - 5 new cross-language benchmarks (`benchmarks/11_fft` through `benchmarks/15_regex_nfa`) with deterministic `RESULT=` parity verification:
   - `11_fft` — In-place radix-2 Cooley-Tukey 1D FFT (`N = 262,144`, `12` passes)
@@ -15,29 +22,43 @@ All notable changes and recorded benchmark samples for `hbench` are documented i
   - `13_lz77` — Hash-table LZ77 compression + full round-trip decompression and FNV-1a verification over a `16 MiB` deterministic corpus
   - `14_blake3` — Pure-language streaming BLAKE3 Merkle-tree hashing over `128 MiB` (`128 x 1 MiB`)
   - `15_regex_nfa` — Thompson NFA bytecode VM (`.*(err|warn)[0-9]+:[a-z]+(dx|vk)[0-9a-f]+`) across `400,000` synthetic lines
-- **C3** (`c3c`), **Rust** (`rustc`), **Go** (`go`), and **C#** (`.NET`) implementations (`bench.c3`, `bench.rs`, `bench.go`, `bench.cs`) across all 15 benchmarks (`01_sieve` through `15_regex_nfa`) and harness support in `scripts/run.py`.
+- **C3** (`c3c`), **Rust** (`rustc`), **Go** (`go`), and **C#** (`.NET`) implementations (`bench.c3`, `bench.rs`, `bench.go`, `bench.cs`) across all benchmarks and harness support in `scripts/run.py`.
 
-### Sample Run (Linux x86_64, 15 benchmarks × 8 languages, 3 passes)
+### Multi-Threaded Sample Run (Linux x86_64, 5 benchmarks × 8 languages, 3 passes, 16 threads)
 
-Recorded across 3 independent passes of `python3 scripts/run.py --langs c,c3,rs,d,v,go,cs,h --warmup 1 --runs 5` (`15` timed samples per language per benchmark; values are combined 15-sample medians in milliseconds). Compilers: `gcc 16.2.1` (`-O3 -std=c11 -lm`), `c3c 0.8.6` (`compile -O3`), `rustc 1.100.1` (`-C opt-level=3`), `ldc2 1.43.0` (`-O3 -release -boundscheck=off`), `V 0.5.3` (`-prod`), `go 1.27.4` (`go build`), `.NET 10.0.114` (`csc.dll -optimize+`), `hlc 0.3.2` (`-O3`).
+Recorded across 3 independent passes of `python3 scripts/run.py --suite mt --langs c,c3,rs,d,v,go,cs,h --warmup 1 --runs 5` (`15` timed samples per language per benchmark; values are combined 15-sample medians in milliseconds). Compilers: `gcc 16.2.1` (`-O3 -std=c11 -pthread -lm`), `c3c 0.8.6` (`compile -O3`), `rustc 1.100.1` (`-C opt-level=3`), `ldc2 1.43.0` (`-O3 -release -boundscheck=off`), `V 0.5.3` (`-prod`), `go 1.27.4` (`go build`), `.NET 10.0.114` (`csc.dll -optimize+`), `hlc 0.3.3` (`-O3`).
 
 | Benchmark | C (`gcc`) | C3 (`c3c`) | Rust (`rustc`) | D (`ldc2`) | V (`v -prod`) | Go (`go`) | C# (`.NET`) | H (`hlc`) | Parity Checksum |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| `01_sieve` | 70.22 ms | 77.48 ms | 67.15 ms | 69.45 ms | 71.32 ms | 112.26 ms | 123.01 ms | 69.86 ms | `RESULT=5761455:17422162` |
-| `02_nbody` | 750.25 ms | 755.87 ms | 880.31 ms | 758.19 ms | 1854.77 ms | 1926.29 ms | 1039.58 ms | 756.22 ms | `RESULT=-169031665` |
-| `03_matmul` | 17.49 ms | 19.63 ms | 18.42 ms | 19.28 ms | 18.75 ms | 56.25 ms | 58.14 ms | 18.89 ms | `RESULT=26242188:15750000` |
-| `04_mandelbrot` | 772.47 ms | 821.22 ms | 821.70 ms | 824.16 ms | 773.90 ms | 777.76 ms | 842.44 ms | 824.07 ms | `RESULT=1594960:14681621457362101993` |
-| `05_quicksort` | 93.09 ms | 92.53 ms | 95.66 ms | 93.08 ms | 94.13 ms | 96.75 ms | 151.14 ms | 91.47 ms | `RESULT=1:19606741146561:9231308693830019223:18446737634249660920` |
-| `06_sha256` | 297.03 ms | 630.17 ms | 315.89 ms | 329.88 ms | 297.57 ms | 332.29 ms | 399.46 ms | 326.57 ms | `RESULT=52bc53846995fd9be5576e1806b9aa336ed6c8a7ca6dba6ee19ca791617d1a53` |
-| `07_hashmap` | 148.71 ms | 149.11 ms | 160.04 ms | 150.12 ms | 153.16 ms | 175.71 ms | 188.73 ms | 150.26 ms | `RESULT=1500000:1500000:5625008250000` |
-| `08_binary_trees` | 181.67 ms | 257.12 ms | 260.21 ms | 303.90 ms | 117.95 ms | 209.07 ms | 172.37 ms | 164.23 ms | `RESULT=262143:14592688:131071` |
-| `09_json_parse` | 11.60 ms | 11.31 ms | 11.58 ms | 11.48 ms | 12.25 ms | 14.29 ms | 107.19 ms | 11.94 ms | `RESULT=200000:3250000:4999950000:4999950000:66666` |
-| `10_dijkstra` | 88.85 ms | 75.09 ms | 89.35 ms | 89.92 ms | 215.72 ms | 108.18 ms | 143.94 ms | 90.08 ms | `RESULT=1301433947 4191` |
-| `11_fft` | 80.79 ms | 71.26 ms | 71.73 ms | 71.47 ms | 91.00 ms | 78.97 ms | 95.29 ms | 72.07 ms | `RESULT=3998720:789757` |
-| `12_raytrace` | 16.46 ms | 21.72 ms | 15.56 ms | 20.45 ms | 22.79 ms | 20.21 ms | 202.88 ms | 24.47 ms | `RESULT=9817260:12124669:15460613` |
-| `13_lz77` | 45.42 ms | 56.43 ms | 43.58 ms | 42.51 ms | 58.76 ms | 56.09 ms | 90.15 ms | 43.80 ms | `RESULT=1843973:6235489784869813101` |
-| `14_blake3` | 132.78 ms | 245.10 ms | 154.92 ms | 146.03 ms | 132.71 ms | 381.84 ms | 1280.71 ms | 142.05 ms | `RESULT=4ec337e3aad2c0aaa15e0b62f2e7d10c41aba0c3a4fa48f439e41c686e797ca7` |
-| `15_regex_nfa` | 378.80 ms | 279.16 ms | 375.00 ms | 249.99 ms | 380.17 ms | 432.81 ms | 431.65 ms | 340.31 ms | `RESULT=99806:12534607399846086761` |
+| `16_mt_mandelbrot` | 205.88 ms | 217.88 ms | 222.04 ms | 220.96 ms | 208.96 ms | 212.26 ms | 240.39 ms | 220.82 ms | `RESULT=6380124:1738002543:16431120539883852268` |
+| `17_mt_matmul` | 19.73 ms | 17.68 ms | 19.99 ms | 19.54 ms | 21.48 ms | 30.30 ms | 85.41 ms | 17.70 ms | `RESULT=2000000:148533203` |
+| `18_mt_raytrace` | 71.50 ms | 87.70 ms | 69.75 ms | 84.52 ms | 98.01 ms | 91.36 ms | 274.97 ms | 64.65 ms | `RESULT=39265129:48494499:61838188` |
+| `19_mt_blake3` | 22.39 ms | 37.32 ms | 28.95 ms | 27.42 ms | 22.43 ms | 65.66 ms | 217.69 ms | 23.37 ms | `RESULT=7e55f4b606e0aa92765d4bddc23eedee246c3007f5f09ea69c06433f806f1d2c:4276244280556121230` |
+| `20_mt_binary_trees` | 63.71 ms | 77.67 ms | 73.21 ms | 2976.81 ms | 296.81 ms | 107.92 ms | 374.16 ms | 76.82 ms | `RESULT=262143:29185376:131071` |
+
+*Notes:* In `20_mt_binary_trees`, C and C3 call `malloc`/`free` and Rust drops `Box<Node>`, while D, V, Go, C#, and H use garbage collection across 16 allocator threads.
+
+### Single-Threaded Sample Run (Linux x86_64, 15 benchmarks × 8 languages, 3 passes)
+
+Recorded across 3 independent passes of `python3 scripts/run.py --suite st --langs c,c3,rs,d,v,go,cs,h --warmup 1 --runs 5` (`15` timed samples per language per benchmark; values are combined 15-sample medians in milliseconds). Compilers: `gcc 16.2.1` (`-O3 -std=c11 -pthread -lm`), `c3c 0.8.6` (`compile -O3`), `rustc 1.100.1` (`-C opt-level=3`), `ldc2 1.43.0` (`-O3 -release -boundscheck=off`), `V 0.5.3` (`-prod`), `go 1.27.4` (`go build`), `.NET 10.0.114` (`csc.dll -optimize+`), `hlc 0.3.3` (`-O3`).
+
+| Benchmark | C (`gcc`) | C3 (`c3c`) | Rust (`rustc`) | D (`ldc2`) | V (`v -prod`) | Go (`go`) | C# (`.NET`) | H (`hlc`) | Parity Checksum |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| `01_sieve` | 68.36 ms | 73.91 ms | 67.29 ms | 68.41 ms | 69.47 ms | 110.99 ms | 120.77 ms | 66.95 ms | `RESULT=5761455:17422162` |
+| `02_nbody` | 743.62 ms | 747.38 ms | 871.99 ms | 738.41 ms | 1853.39 ms | 1882.30 ms | 1023.34 ms | 751.92 ms | `RESULT=-169031665` |
+| `03_matmul` | 17.32 ms | 19.45 ms | 18.02 ms | 18.97 ms | 18.73 ms | 55.77 ms | 55.15 ms | 18.58 ms | `RESULT=26242188:15750000` |
+| `04_mandelbrot` | 766.41 ms | 814.94 ms | 814.76 ms | 818.06 ms | 769.45 ms | 766.32 ms | 832.37 ms | 818.23 ms | `RESULT=1594960:14681621457362101993` |
+| `05_quicksort` | 90.48 ms | 89.52 ms | 93.05 ms | 89.65 ms | 89.56 ms | 95.39 ms | 147.15 ms | 88.85 ms | `RESULT=1:19606741146561:9231308693830019223:18446737634249660920` |
+| `06_sha256` | 290.37 ms | 611.15 ms | 311.94 ms | 324.48 ms | 290.60 ms | 329.40 ms | 391.82 ms | 327.07 ms | `RESULT=52bc53846995fd9be5576e1806b9aa336ed6c8a7ca6dba6ee19ca791617d1a53` |
+| `07_hashmap` | 143.57 ms | 144.49 ms | 153.42 ms | 146.05 ms | 148.32 ms | 172.29 ms | 182.26 ms | 147.54 ms | `RESULT=1500000:1500000:5625008250000` |
+| `08_binary_trees` | 180.19 ms | 254.24 ms | 257.13 ms | 284.81 ms | 117.51 ms | 227.38 ms | 171.52 ms | 136.47 ms | `RESULT=262143:14592688:131071` |
+| `09_json_parse` | 11.24 ms | 11.18 ms | 10.90 ms | 10.84 ms | 11.69 ms | 13.86 ms | 104.37 ms | 11.53 ms | `RESULT=200000:3250000:4999950000:4999950000:66666` |
+| `10_dijkstra` | 82.43 ms | 71.23 ms | 82.87 ms | 88.83 ms | 213.75 ms | 106.22 ms | 136.68 ms | 82.52 ms | `RESULT=1301433947 4191` |
+| `11_fft` | 79.20 ms | 68.68 ms | 70.92 ms | 70.07 ms | 87.32 ms | 92.58 ms | 91.81 ms | 70.64 ms | `RESULT=3998720:789757` |
+| `12_raytrace` | 15.72 ms | 21.27 ms | 14.99 ms | 20.36 ms | 22.57 ms | 20.01 ms | 198.53 ms | 14.80 ms | `RESULT=9817260:12124669:15460613` |
+| `13_lz77` | 44.66 ms | 55.52 ms | 42.68 ms | 40.87 ms | 58.32 ms | 55.35 ms | 86.63 ms | 43.10 ms | `RESULT=1843973:6235489784869813101` |
+| `14_blake3` | 131.92 ms | 241.36 ms | 151.53 ms | 144.70 ms | 130.76 ms | 379.00 ms | 1251.99 ms | 136.78 ms | `RESULT=4ec337e3aad2c0aaa15e0b62f2e7d10c41aba0c3a4fa48f439e41c686e797ca7` |
+| `15_regex_nfa` | 369.23 ms | 283.90 ms | 365.85 ms | 246.53 ms | 372.16 ms | 428.89 ms | 426.22 ms | 290.74 ms | `RESULT=99806:12534607399846086761` |
 
 ### Compile-Time Scaling Sample Run (Linux x86_64, 3 Ascending Sweeps)
 

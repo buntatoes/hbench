@@ -1,0 +1,103 @@
+import "std/thread" as thread
+
+const mat_n: Usize = 1024
+const num_threads: Usize = 16
+
+@[nogc]
+def matmul_worker(r0: Usize, r1: Usize, a: Ptr[F64], b: Ptr[F64], c: Ptr[F64]) -> Void
+  n = mat_n
+  i = r0
+  while i < r1
+    row_i = i * n
+    j: Usize = 0
+    while j < n
+      c[row_i + j] = 0.0
+      j += 1
+    end
+    k: Usize = 0
+    while k < n
+      aik = a[row_i + k]
+      row_k = k * n
+      j = 0
+      while j < n
+        c[row_i + j] = c[row_i + j] + aik * b[row_k + j]
+        j += 1
+      end
+      k += 1
+    end
+    i += 1
+  end
+end
+
+def spawn_matmul_worker(r0: Usize, r1: Usize, a: Ptr[F64], b: Ptr[F64], c: Ptr[F64]) -> Thread
+  thread.spawn(fn() -> Void do
+    matmul_worker(r0, r1, a, b, c)
+  end)
+end
+
+def main() -> I32
+  n = mat_n
+  nn = n * n
+  sa = Heap.alloc_slice[F64](nn)
+  sb = Heap.alloc_slice[F64](nn)
+  sc = Heap.alloc_slice[F64](nn)
+  defer Heap.free_slice(sa)
+  defer Heap.free_slice(sb)
+  defer Heap.free_slice(sc)
+  a = sa.ptr
+  b = sb.ptr
+  c = sc.ptr
+
+  i: Usize = 0
+  while i < n
+    j: Usize = 0
+    while j < n
+      a[i * n + j] = (((i * 131 + j * 17) % 1024).to_f64 - 512.0) / 512.0
+      b[i * n + j] = (((i * 37 + j * 97) % 1024).to_f64 - 512.0) / 512.0
+      j += 1
+    end
+    i += 1
+  end
+
+  threads = Array[Thread].new()
+  rows_per = n / num_threads
+  t: Usize = 0
+  while t < num_threads
+    r0 = t * rows_per
+    threads.push(spawn_matmul_worker(r0, r0 + rows_per, a, b, c))
+    t += 1
+  end
+
+  t = 0
+  while t < num_threads
+    _ = threads[t].join()
+    t += 1
+  end
+
+  trace: F64 = 0.0
+  i = 0
+  while i < n
+    trace += c[i * n + i]
+    i += 1
+  end
+
+  sample: F64 = 0.0
+  idx: Usize = 0
+  while idx < nn
+    sample += c[idx]
+    idx += 7
+  end
+
+  tr_adj = 0.5
+  if trace < 0.0
+    tr_adj = -0.5
+  end
+  sp_adj = 0.5
+  if sample < 0.0
+    sp_adj = -0.5
+  end
+  tr = (trace * 1000000.0 + tr_adj).to_i64
+  sp = (sample * 1000000.0 + sp_adj).to_i64
+  puts("RESULT=#{tr}:#{sp}")
+  0
+end

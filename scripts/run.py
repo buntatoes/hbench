@@ -76,7 +76,7 @@ def get_lang_specs(cc: str) -> dict[str, dict]:
             "ext": "c",
             "tool": cc,
             "version_cmd": [cc, "--version"],
-            "compile": lambda src, out: [cc, "-O3", "-std=c11", str(src), "-lm", "-o", str(out)],
+            "compile": lambda src, out: [cc, "-O3", "-std=c11", "-pthread", str(src), "-lm", "-o", str(out)],
             "run": lambda src, out: [str(out)],
         },
         "c3": {
@@ -167,8 +167,20 @@ def run_cmd(cmd: list[str], env: dict[str, str]) -> tuple[float, str]:
     return elapsed_ms, result_line
 
 
-def discover_benchmarks(filters: list[str]) -> list[Path]:
+def discover_benchmarks(filters: list[str], suite: str = "all") -> list[Path]:
     dirs = sorted(p for p in BENCH_DIR.iterdir() if p.is_dir())
+    if suite != "all":
+        filtered = []
+        for d in dirs:
+            prefix = d.name.split("_", 1)[0]
+            if not prefix.isdigit():
+                continue
+            num = int(prefix)
+            if suite == "st" and 1 <= num <= 15:
+                filtered.append(d)
+            elif suite == "mt" and num >= 16:
+                filtered.append(d)
+        dirs = filtered
     if not filters:
         return dirs
     out = []
@@ -186,6 +198,12 @@ def main() -> int:
         help="Comma-separated languages (c,c3,rs,d,v,go,cs,h)",
     )
     parser.add_argument("--cc", default="gcc", help="C compiler binary (default: gcc)")
+    parser.add_argument(
+        "--suite",
+        choices=["all", "st", "mt"],
+        default="all",
+        help="Benchmark suite to run: all, st (01..15), or mt (16..20)",
+    )
     parser.add_argument("--only", action="append", default=[], help="Filter benchmark directory names")
     parser.add_argument("--warmup", type=int, default=1, help="Warmup runs per binary (default: 1)")
     parser.add_argument("--runs", type=int, default=5, help="Timed runs per binary (default: 5)")
@@ -203,7 +221,7 @@ def main() -> int:
             print(f"error: compiler '{specs[lang]['tool']}' not found in PATH", file=sys.stderr)
             return 2
 
-    benches = discover_benchmarks(args.only)
+    benches = discover_benchmarks(args.only, args.suite)
     if not benches:
         print("error: no benchmarks matched", file=sys.stderr)
         return 2
@@ -216,12 +234,13 @@ def main() -> int:
     print(f"Platform : {platform.system()} {platform.machine()}")
     for lang in langs:
         print(f"Compiler : {specs[lang]['label']} -> {versions[lang]}")
-    print(f"Settings : warmup={args.warmup}, runs={args.runs}")
+    print(f"Settings : suite={args.suite}, warmup={args.warmup}, runs={args.runs}")
     print()
 
     summary = {
         "platform": f"{platform.system()} {platform.machine()}",
         "compilers": versions,
+        "suite": args.suite,
         "warmup": args.warmup,
         "runs": args.runs,
         "benchmarks": {},
