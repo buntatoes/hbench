@@ -4,6 +4,9 @@ All notable changes and recorded benchmark samples for `hbench` are documented i
 
 ## [Unreleased]
 
+### Changed
+- Changed project license from MIT to MIT-CMU ([LICENSE](LICENSE)).
+
 ### Added
 - Compile-time scaling benchmark harness (`scripts/bench_compile.py`) comparing **C (`gcc`/`clang`)**, **V (`v`)**, **Go (`go`)**, **Rust (`rustc`)**, and **H (`hlc`)** across both existing `hbench` kernels and generated multi-thousand-line workloads (`200` to `20,000` LOC) with mandatory `RESULT=` parity verification.
 - 5 new cross-language benchmarks (`benchmarks/11_fft` through `benchmarks/15_regex_nfa`) with deterministic `RESULT=` parity verification:
