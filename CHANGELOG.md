@@ -4,6 +4,35 @@ All notable changes and recorded benchmark samples for `hbench` are documented i
 
 ## [Unreleased]
 
+### Full-Suite Sample Run (hlc 0.4.0 / 0.4.0-RC, Linux x86_64, 20 benchmarks × 8 languages, 2 passes)
+
+Recorded across 2 independent passes of `python3 scripts/run.py --warmup 1 --runs 5` (`10` timed samples per language per benchmark; values are combined 10-sample medians in milliseconds). Compilers: `gcc 16.2.1` (`-O3 -std=c11 -pthread -lm`), `c3c 0.8.6` (`compile -O3`), `rustc 1.100.1` (`-C opt-level=3`), `ldc2 1.43.0` (`-O3 -release -boundscheck=off`), `V 0.5.3` (`-prod`), `go 1.27.4` (`go build`), `.NET 10.0.114` (`csc.dll -optimize+`), `hlc 0.4.0` (`-O3`).
+
+| Benchmark | C (`gcc`) | C3 (`c3c`) | Rust (`rustc`) | D (`ldc2`) | V (`v -prod`) | Go (`go`) | C# (`.NET`) | H (`hlc`) | Parity Checksum |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| `01_sieve` | 69.08 ms | 75.10 ms | 68.61 ms | 69.22 ms | 71.67 ms | 111.13 ms | 122.84 ms | 71.37 ms | `RESULT=5761455:17422162` |
+| `02_nbody` | 747.30 ms | 755.37 ms | 876.35 ms | 751.10 ms | 1862.12 ms | 1902.44 ms | 1025.81 ms | 742.62 ms | `RESULT=-169031665` |
+| `03_matmul` | 17.52 ms | 19.59 ms | 18.06 ms | 19.17 ms | 18.80 ms | 56.60 ms | 57.67 ms | 18.72 ms | `RESULT=26242188:15750000` |
+| `04_mandelbrot` | 770.30 ms | 817.14 ms | 817.77 ms | 820.97 ms | 769.06 ms | 765.93 ms | 837.06 ms | 818.14 ms | `RESULT=1594960:14681621457362101993` |
+| `05_quicksort` | 92.33 ms | 91.16 ms | 94.70 ms | 89.70 ms | 92.48 ms | 95.40 ms | 150.21 ms | 91.02 ms | `RESULT=1:19606741146561:9231308693830019223:18446737634249660920` |
+| `06_sha256` | 292.34 ms | 619.77 ms | 312.71 ms | 327.52 ms | 293.98 ms | 330.19 ms | 394.76 ms | 328.44 ms | `RESULT=52bc53846995fd9be5576e1806b9aa336ed6c8a7ca6dba6ee19ca791617d1a53` |
+| `07_hashmap` | 144.51 ms | 144.59 ms | 156.71 ms | 145.46 ms | 147.18 ms | 172.35 ms | 183.59 ms | 144.20 ms | `RESULT=1500000:1500000:5625008250000` |
+| `08_binary_trees` | 179.75 ms | 255.10 ms | 258.28 ms | 325.04 ms | 118.65 ms | 232.12 ms | 171.45 ms | 142.88 ms | `RESULT=262143:14592688:131071` |
+| `09_json_parse` | 11.21 ms | 10.91 ms | 11.09 ms | 11.16 ms | 11.93 ms | 14.63 ms | 108.46 ms | 11.73 ms | `RESULT=200000:3250000:4999950000:4999950000:66666` |
+| `10_dijkstra` | 84.70 ms | 69.44 ms | 87.01 ms | 88.19 ms | 208.80 ms | 104.74 ms | 146.55 ms | 83.29 ms | `RESULT=1301433947 4191` |
+| `11_fft` | 80.35 ms | 70.42 ms | 71.23 ms | 69.68 ms | 91.21 ms | 79.48 ms | 94.65 ms | 70.44 ms | `RESULT=3998720:789757` |
+| `12_raytrace` | 16.34 ms | 21.80 ms | 15.38 ms | 20.44 ms | 22.69 ms | 20.20 ms | 201.43 ms | 14.95 ms | `RESULT=9817260:12124669:15460613` |
+| `13_lz77` | 44.24 ms | 55.63 ms | 42.36 ms | 41.36 ms | 58.52 ms | 54.84 ms | 89.52 ms | 42.82 ms | `RESULT=1843973:6235489784869813101` |
+| `14_blake3` | 132.31 ms | 242.58 ms | 153.27 ms | 145.43 ms | 131.60 ms | 381.10 ms | 1270.73 ms | 138.85 ms | `RESULT=4ec337e3aad2c0aaa15e0b62f2e7d10c41aba0c3a4fa48f439e41c686e797ca7` |
+| `15_regex_nfa` | 377.52 ms | 288.46 ms | 374.10 ms | 250.06 ms | 379.81 ms | 435.73 ms | 432.89 ms | 294.66 ms | `RESULT=99806:12534607399846086761` |
+| `16_mt_mandelbrot` | 207.02 ms | 219.45 ms | 220.50 ms | 221.45 ms | 213.96 ms | 215.70 ms | 243.62 ms | 220.59 ms | `RESULT=6380124:1738002543:16431120539883852268` |
+| `17_mt_matmul` | 20.70 ms | 17.53 ms | 20.96 ms | 20.18 ms | 22.26 ms | 35.93 ms | 89.21 ms | 21.04 ms | `RESULT=2000000:148533203` |
+| `18_mt_raytrace` | 85.52 ms | 100.99 ms | 81.19 ms | 101.74 ms | 116.10 ms | 93.21 ms | 280.31 ms | 70.35 ms | `RESULT=39265129:48494499:61838188` |
+| `19_mt_blake3` | 23.81 ms | 43.24 ms | 28.09 ms | 27.49 ms | 22.90 ms | 70.33 ms | 214.34 ms | 27.84 ms | `RESULT=7e55f4b606e0aa92765d4bddc23eedee246c3007f5f09ea69c06433f806f1d2c:4276244280556121230` |
+| `20_mt_binary_trees` | 67.86 ms | 79.32 ms | 76.50 ms | 3101.95 ms | 336.87 ms | 111.09 ms | 401.75 ms | 78.58 ms | `RESULT=262143:29185376:131071` |
+
+*Notes:* C# timings include `.NET` startup and tiered JIT overhead on each invocation. In `08_binary_trees` and `20_mt_binary_trees`, C and C3 call `malloc`/`free` and Rust drops `Box<Node>`, while H (`runtime/hl_gc.hln`), D, V, Go, and C# use garbage collection.
+
 ### Changed
 - Changed project license from MIT to MIT-CMU ([LICENSE](LICENSE)).
 - Added `-pthread` to the C compiler invocation and `--suite` (`all`, `st`, `mt`) suite selection to [`scripts/run.py`](scripts/run.py).
