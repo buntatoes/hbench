@@ -38,6 +38,10 @@ Recorded across 2 independent passes of `python3 scripts/run.py --warmup 1 --run
 - Added `-pthread` to the C compiler invocation and `--suite` (`all`, `st`, `mt`) suite selection to [`scripts/run.py`](scripts/run.py).
 
 ### Added
+- Native **H** CLI launcher (`hlbench`) and native desktop GUI (`hlbench-gui`) built on `hlgui`, `hlgraphics`, and `hlwin` ([`Makefile`](Makefile), [`h.toml`](h.toml), [`src/main.hln`](src/main.hln), [`src/gui_main.hln`](src/gui_main.hln), [`src/gui.hln`](src/gui.hln), [`src/levenshtein.hln`](src/levenshtein.hln), [`src/runner.hln`](src/runner.hln), [`tests/levenshtein_test.hln`](tests/levenshtein_test.hln)):
+  - `hlbench` provides an interactive terminal menu and direct commands (`all`, `st`, `mt`, numbered/range/name selection, `check`, `list`, `lev`, `gui`) that compile, verify `RESULT=` parity, and time benchmarks across all 8 languages natively in H.
+  - Exact multi-word 64-bit Myers bit-parallel Levenshtein distance engine across all 20 benchmarks × 8 languages (`160` source files) for three metrics (lexical token, comment/whitespace-normalized char, and raw char), with 2D Classical MDS and Kruskal MST.
+  - Native Wayland/X11 desktop GUI (`hlbench gui` / `hlbench-gui`) featuring interactive Force-directed, 2D MDS, and Radial layouts with node dragging and edge selection, All / MST / Top-2 / Threshold filters, synchronized 8×8 heatmap matrix, per-benchmark inspector, dark/light themes, and `--headless` PPM export.
 - 5 multi-threaded cross-language benchmarks (`benchmarks/16_mt_mandelbrot` through `benchmarks/20_mt_binary_trees`) running 16 worker threads using each language's standard threading library (`pthread` in C, `std::thread` in C3, `std::thread::scope` in Rust, `core.thread` in D, `spawn` and `sync.WaitGroup` in V, `sync.WaitGroup` in Go, `System.Threading.Thread` in C#, and `std/thread` in H) with deterministic `RESULT=` parity verification:
   - `16_mt_mandelbrot` — Row-striped `4096x4096` Mandelbrot fractal (`max_iter = 256`) with per-row FNV-1a checksum and total inside/iteration counts
   - `17_mt_matmul` — Dense `1024x1024` `f64` (`i-k-j`) matrix multiplication split across 64-row blocks

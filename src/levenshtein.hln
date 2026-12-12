@@ -1,0 +1,1819 @@
+# Pure-H exact Levenshtein distance engine, language tokenizer, 2D Classical MDS,
+# and Kruskal Minimum Spanning Tree for hbench.
+
+import "std/env" as env
+import "std/fs" as fs
+import "std/math" as math
+import "std/path" as path
+import "std/process" as process
+import "std/str" as str
+import "std/time" as time
+import "std/map" as map
+
+const num_langs: Usize = 8
+const metric_token: I32 = 0
+const metric_norm_char: I32 = 1
+const metric_raw_char: I32 = 2
+
+struct LangInfo
+  id: String
+  name: String
+  label: String
+  ext: String
+  family: String
+  hex_color: U32
+end
+
+def get_languages() -> Array[LangInfo]
+  out = Array[LangInfo].new()
+  out.push(LangInfo.new("c", "C", "C (gcc)", "c", "C-like", 0x60A5FA))
+  out.push(LangInfo.new("c3", "C3", "C3 (c3c)", "c3", "C-like", 0x38BDF8))
+  out.push(LangInfo.new("rs", "Rust", "Rust (rustc)", "rs", "Systems", 0xFB923C))
+  out.push(LangInfo.new("d", "D", "D (ldc2)", "d", "C-like", 0xF87171))
+  out.push(LangInfo.new("v", "V", "V (v)", "v", "Go/V-like", 0x818CF8))
+  out.push(LangInfo.new("go", "Go", "Go (go)", "go", "Go/V-like", 0x2DD4BF))
+  out.push(LangInfo.new("cs", "C#", "C# (.NET)", "cs", "Managed C-like", 0xC084FC))
+  out.push(LangInfo.new("h", "H", "H (hlc)", "hln", "Ruby-syntax AOT", 0xE11D48))
+  out
+end
+
+def bench_description(id: String) -> String
+  if id == "01_sieve"
+    return "Odd-only bit-packed Sieve of Eratosthenes"
+  elsif id == "02_nbody"
+    return "5-body gravitational N-body simulation"
+  elsif id == "03_matmul"
+    return "Dense 512x512 f64 matrix multiplication (i-k-j)"
+  elsif id == "04_mandelbrot"
+    return "2048x2048 Mandelbrot fractal + FNV-1a checksum"
+  elsif id == "05_quicksort"
+    return "Iterative Hoare quicksort + insertion cutoff"
+  elsif id == "06_sha256"
+    return "Pure-language streaming SHA-256 over 128 MiB"
+  elsif id == "07_hashmap"
+    return "Open-addressing linear-probing hash table churn"
+  elsif id == "08_binary_trees"
+    return "Heap-allocated binary tree churn (depth 4..16)"
+  elsif id == "09_json_parse"
+    return "Recursive-descent JSON parser over synthetic records"
+  elsif id == "10_dijkstra"
+    return "Sparse directed graph shortest paths (200k nodes)"
+  elsif id == "11_fft"
+    return "In-place radix-2 Cooley-Tukey 1D FFT (N = 262,144)"
+  elsif id == "12_raytrace"
+    return "512x512 3D sphere + checkerboard plane ray tracer"
+  elsif id == "13_lz77"
+    return "Hash-table LZ77 compression + decompression (16 MiB)"
+  elsif id == "14_blake3"
+    return "Pure-language streaming BLAKE3 Merkle-tree hashing"
+  elsif id == "15_regex_nfa"
+    return "29-state Thompson NFA bytecode VM across 400k lines"
+  elsif id == "16_mt_mandelbrot"
+    return "Multi-threaded 4096x4096 Mandelbrot (16 threads)"
+  elsif id == "17_mt_matmul"
+    return "Multi-threaded 1024x1024 f64 matrix multiply (16 threads)"
+  elsif id == "18_mt_raytrace"
+    return "Multi-threaded 1024x1024 4x4 SSAA ray tracer (16 threads)"
+  elsif id == "19_mt_blake3"
+    return "Multi-threaded BLAKE3 over 256 MiB (16 threads)"
+  elsif id == "20_mt_binary_trees"
+    return "Multi-threaded binary tree churn (16 threads)"
+  end
+  id
+end
+
+def bench_number(id: String) -> I32
+  parts = str.split(id, '_')
+  if parts.len > 0
+    n_opt = str.parse_i64(parts[0])
+    if n_opt != nil
+      return n_opt.to_i32
+    end
+  end
+  0
+end
+
+def metric_label(metric: I32) -> String
+  if metric == metric_token
+    return "Token Levenshtein"
+  elsif metric == metric_norm_char
+    return "Norm Char Levenshtein"
+  end
+  "Raw Char Levenshtein"
+end
+
+def resolve_hbench_root(explicit_dir: String) -> String
+  if explicit_dir.len > 0
+    if fs.is_dir(path.join(explicit_dir, "benchmarks"))
+      return explicit_dir
+    end
+    if path.basename(explicit_dir) == "benchmarks" and fs.is_dir(explicit_dir)
+      return path.dirname(explicit_dir)
+    end
+  end
+
+  env_dir = env.get("HBENCH_DIR")
+  if env_dir != nil and env_dir.len > 0 and fs.is_dir(path.join(env_dir, "benchmarks"))
+    return env_dir
+  end
+
+  cwd = env.cwd()
+  if cwd.len > 0
+    if fs.is_dir(path.join(cwd, "benchmarks"))
+      return cwd
+    end
+    parent = path.dirname(cwd)
+    if parent.len > 0 and fs.is_dir(path.join(parent, "benchmarks"))
+      return parent
+    end
+  end
+
+  exe = process.exe_path()
+  if exe.len > 0
+    exe_real = exe
+    match fs.realpath(exe)
+    when .ok(rp)
+      exe_real = rp
+    when .err(_)
+    end
+    bin_dir = path.dirname(exe_real)
+    p1 = path.dirname(bin_dir)
+    if p1.len > 0 and fs.is_dir(path.join(p1, "benchmarks"))
+      return p1
+    end
+    p2 = path.dirname(p1)
+    if p2.len > 0 and fs.is_dir(path.join(p2, "benchmarks"))
+      return p2
+    end
+  end
+
+  home = env.home_dir()
+  if home != nil and home.len > 0
+    cand = path.join(path.join(home, "Projects"), "hbench")
+    if fs.is_dir(path.join(cand, "benchmarks"))
+      return cand
+    end
+  end
+
+  "."
+end
+
+# ---------------------------------------------------------------------------
+# Exact Levenshtein distance:
+#   - levenshtein_bytes    : @[nogc] 64-bit multi-word Myers bit-parallel (~40x faster)
+#   - levenshtein_bytes_dp : @[nogc] 2-row DP reference (for unit parity tests)
+#   - levenshtein_u32      : @[nogc] 2-row DP over interned token IDs
+# ---------------------------------------------------------------------------
+
+@[nogc]
+def levenshtein_bytes_dp(a_in: Slice[U8], b_in: Slice[U8]) -> U32
+  na = a_in.len
+  nb = b_in.len
+  if na == 0
+    return nb.to_u32
+  end
+  if nb == 0
+    return na.to_u32
+  end
+
+  ap = a_in.ptr
+  bp = b_in.ptr
+
+  pfx: Usize = 0
+  min_len = na
+  if nb < min_len
+    min_len = nb
+  end
+  while pfx < min_len and ap[pfx] == bp[pfx]
+    pfx += 1
+  end
+
+  a_end = na
+  b_end = nb
+  while a_end > pfx and b_end > pfx and ap[a_end - 1] == bp[b_end - 1]
+    a_end -= 1
+    b_end -= 1
+  end
+
+  n = a_end - pfx
+  m = b_end - pfx
+  if n == 0
+    return m.to_u32
+  end
+  if m == 0
+    return n.to_u32
+  end
+
+  s1 = &ap[pfx]
+  s2 = &bp[pfx]
+  if m > n
+    tmp_p = s1
+    s1 = s2
+    s2 = tmp_p
+    tmp_l = n
+    n = m
+    m = tmp_l
+  end
+
+  prev_sl = Heap.alloc_slice[U32](m + 1)
+  curr_sl = Heap.alloc_slice[U32](m + 1)
+  defer Heap.free_slice(prev_sl)
+  defer Heap.free_slice(curr_sl)
+
+  prev = prev_sl.ptr
+  curr = curr_sl.ptr
+  j: Usize = 0
+  while j <= m
+    prev[j] = j.to_u32
+    j += 1
+  end
+
+  i: Usize = 0
+  while i < n
+    c1 = s1[i]
+    curr[0] = (i + 1).to_u32
+    j = 0
+    while j < m
+      del_cost = prev[j + 1] + 1
+      ins_cost = curr[j] + 1
+      sub_cost = prev[j]
+      if c1 != s2[j]
+        sub_cost += 1
+      end
+      best = del_cost
+      if ins_cost < best
+        best = ins_cost
+      end
+      if sub_cost < best
+        best = sub_cost
+      end
+      curr[j + 1] = best
+      j += 1
+    end
+    swap = prev
+    prev = curr
+    curr = swap
+    i += 1
+  end
+
+  prev[m]
+end
+
+@[nogc]
+def levenshtein_bytes(a_in: Slice[U8], b_in: Slice[U8]) -> U32
+  na = a_in.len
+  nb = b_in.len
+  if na == 0
+    return nb.to_u32
+  end
+  if nb == 0
+    return na.to_u32
+  end
+
+  ap = a_in.ptr
+  bp = b_in.ptr
+
+  # Trim common prefix
+  pfx: Usize = 0
+  min_len = na
+  if nb < min_len
+    min_len = nb
+  end
+  while pfx < min_len and ap[pfx] == bp[pfx]
+    pfx += 1
+  end
+
+  # Trim common suffix
+  a_end = na
+  b_end = nb
+  while a_end > pfx and b_end > pfx and ap[a_end - 1] == bp[b_end - 1]
+    a_end -= 1
+    b_end -= 1
+  end
+
+  n = a_end - pfx
+  m = b_end - pfx
+  if n == 0
+    return m.to_u32
+  end
+  if m == 0
+    return n.to_u32
+  end
+
+  # Keep pattern s1 as shorter string so n_words = ceil(n/64) is minimal
+  s1 = &ap[pfx]
+  s2 = &bp[pfx]
+  if n > m
+    tmp_p = s1
+    s1 = s2
+    s2 = tmp_p
+    tmp_l = n
+    n = m
+    m = tmp_l
+  end
+
+  n_words = (n + 63) >> 6
+  last_word = n_words - 1
+  last_bit: U64 = 1.to_u64 << ((n - 1) & 63).to_u64
+
+  peq_sl = Heap.alloc_slice[U64](256 * n_words)
+  pv_sl = Heap.alloc_slice[U64](n_words)
+  mv_sl = Heap.alloc_slice[U64](n_words)
+  defer Heap.free_slice(peq_sl)
+  defer Heap.free_slice(pv_sl)
+  defer Heap.free_slice(mv_sl)
+
+  peq = peq_sl.ptr
+  pv = pv_sl.ptr
+  mv = mv_sl.ptr
+
+  pi: Usize = 0
+  while pi < n
+    w = pi >> 6
+    bit = 1.to_u64 << (pi & 63).to_u64
+    idx = s1[pi].to_usize * n_words + w
+    peq[idx] = peq[idx] | bit
+    pi += 1
+  end
+
+  wi: Usize = 0
+  while wi < n_words
+    pv[wi] = 0xFFFFFFFFFFFFFFFF.to_u64
+    mv[wi] = 0
+    wi += 1
+  end
+
+  score = n.to_u32
+  tj: Usize = 0
+  while tj < m
+    row_base = s2[tj].to_usize * n_words
+    ph_carry: U64 = 1
+    mh_carry: U64 = 0
+    w: Usize = 0
+    while w < n_words
+      eq = peq[row_base + w]
+      pvw = pv[w]
+      mvw = mv[w]
+      xv = eq | mvw
+      eq_mh = eq | mh_carry
+      xh = (((eq_mh & pvw) + pvw) ^ pvw) | eq_mh
+      ph = mvw | (~(xh | pvw))
+      mh = pvw & xh
+
+      if w == last_word
+        if (ph & last_bit) != 0
+          score += 1
+        elsif (mh & last_bit) != 0
+          score -= 1
+        end
+      end
+
+      next_ph = ph >> 63
+      next_mh = mh >> 63
+      ph_sh = (ph << 1) | ph_carry
+      mh_sh = (mh << 1) | mh_carry
+      pv[w] = mh_sh | (~(xv | ph_sh))
+      mv[w] = ph_sh & xv
+      ph_carry = next_ph
+      mh_carry = next_mh
+      w += 1
+    end
+    tj += 1
+  end
+
+  score
+end
+
+@[nogc]
+def levenshtein_u32(a_in: Slice[U32], b_in: Slice[U32]) -> U32
+  na = a_in.len
+  nb = b_in.len
+  if na == 0
+    return nb.to_u32
+  end
+  if nb == 0
+    return na.to_u32
+  end
+
+  ap = a_in.ptr
+  bp = b_in.ptr
+
+  pfx: Usize = 0
+  min_len = na
+  if nb < min_len
+    min_len = nb
+  end
+  while pfx < min_len and ap[pfx] == bp[pfx]
+    pfx += 1
+  end
+
+  a_end = na
+  b_end = nb
+  while a_end > pfx and b_end > pfx and ap[a_end - 1] == bp[b_end - 1]
+    a_end -= 1
+    b_end -= 1
+  end
+
+  n = a_end - pfx
+  m = b_end - pfx
+  if n == 0
+    return m.to_u32
+  end
+  if m == 0
+    return n.to_u32
+  end
+
+  s1 = &ap[pfx]
+  s2 = &bp[pfx]
+  if m > n
+    tmp_p = s1
+    s1 = s2
+    s2 = tmp_p
+    tmp_l = n
+    n = m
+    m = tmp_l
+  end
+
+  prev_sl = Heap.alloc_slice[U32](m + 1)
+  curr_sl = Heap.alloc_slice[U32](m + 1)
+  defer Heap.free_slice(prev_sl)
+  defer Heap.free_slice(curr_sl)
+
+  prev = prev_sl.ptr
+  curr = curr_sl.ptr
+  j: Usize = 0
+  while j <= m
+    prev[j] = j.to_u32
+    j += 1
+  end
+
+  i: Usize = 0
+  while i < n
+    c1 = s1[i]
+    curr[0] = (i + 1).to_u32
+    j = 0
+    while j < m
+      del_cost = prev[j + 1] + 1
+      ins_cost = curr[j] + 1
+      sub_cost = prev[j]
+      if c1 != s2[j]
+        sub_cost += 1
+      end
+      best = del_cost
+      if ins_cost < best
+        best = ins_cost
+      end
+      if sub_cost < best
+        best = sub_cost
+      end
+      curr[j + 1] = best
+      j += 1
+    end
+    swap = prev
+    prev = curr
+    curr = swap
+    i += 1
+  end
+
+  prev[m]
+end
+
+# ---------------------------------------------------------------------------
+# Language-aware comment stripping, normalization, and lexical tokenizer
+# ---------------------------------------------------------------------------
+
+def is_ident_start(ch: U8) -> Bool
+  (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or ch == '_'
+end
+
+def is_ident_cont(ch: U8) -> Bool
+  is_ident_start(ch) or (ch >= '0' and ch <= '9')
+end
+
+def is_digit(ch: U8) -> Bool
+  ch >= '0' and ch <= '9'
+end
+
+def normalize_newlines(raw: String) -> String
+  buf = Array[U8].new()
+  i: Usize = 0
+  while i < raw.len
+    ch = raw[i]
+    if ch == '\r'
+      if i + 1 < raw.len and raw[i + 1] == '\n'
+        i += 1
+      end
+      buf.push('\n')
+    else
+      buf.push(ch)
+    end
+    i += 1
+  end
+  while buf.len > 0 and buf[buf.len - 1] == '\n'
+    _ = buf.pop()
+  end
+  buf.as_slice.to_string
+end
+
+def strip_comments(text: String, lang_id: String) -> String
+  out = Array[U8].new()
+  n = text.len
+  i: Usize = 0
+  hash_comments = (lang_id == "h")
+  nested_block = (lang_id == "rs" or lang_id == "c3")
+  d_nested = (lang_id == "d")
+  backtick_raw = (lang_id == "go" or lang_id == "d")
+
+  while i < n
+    ch = text[i]
+    nxt: U8 = 0
+    if i + 1 < n
+      nxt = text[i + 1]
+    end
+
+    # C# verbatim string @"..."
+    if lang_id == "cs" and ch == '@' and nxt == '"'
+      out.push('@')
+      out.push('"')
+      i += 2
+      while i < n
+        c = text[i]
+        out.push(c)
+        i += 1
+        if c == '"'
+          if i < n and text[i] == '"'
+            out.push('"')
+            i += 1
+            next
+          end
+          break
+        end
+      end
+      next
+    end
+
+    # Go/D backtick raw strings
+    if backtick_raw and ch == '`'
+      out.push(ch)
+      i += 1
+      while i < n
+        c = text[i]
+        out.push(c)
+        i += 1
+        if c == '`'
+          break
+        end
+      end
+      next
+    end
+
+    # Double-quoted strings
+    if ch == '"'
+      out.push(ch)
+      i += 1
+      while i < n
+        c = text[i]
+        out.push(c)
+        i += 1
+        if c == '\\' and i < n
+          out.push(text[i])
+          i += 1
+        elsif c == '"'
+          break
+        end
+      end
+      next
+    end
+
+    # Single-quoted strings / char literals (preserve Rust lifetimes)
+    if ch == '\''
+      if lang_id == "rs"
+        if i + 2 < n and text[i + 1] != '\\' and text[i + 2] == '\''
+          out.push(text[i])
+          out.push(text[i + 1])
+          out.push(text[i + 2])
+          i += 3
+          next
+        end
+        if i + 1 < n and text[i + 1] == '\\'
+          j = i + 2
+          while j < n and text[j] != '\'' and text[j] != '\n'
+            j += 1
+          end
+          if j < n and text[j] == '\''
+            k = i
+            while k <= j
+              out.push(text[k])
+              k += 1
+            end
+            i = j + 1
+            next
+          end
+        end
+        out.push(ch)
+        i += 1
+        next
+      end
+      out.push(ch)
+      i += 1
+      while i < n
+        c = text[i]
+        out.push(c)
+        i += 1
+        if c == '\\' and i < n
+          out.push(text[i])
+          i += 1
+        elsif c == '\''
+          break
+        end
+      end
+      next
+    end
+
+    # H line comment
+    if hash_comments and ch == '#'
+      while i < n and text[i] != '\n'
+        i += 1
+      end
+      next
+    end
+
+    # C-style line comment
+    if !hash_comments and ch == '/' and nxt == '/'
+      while i < n and text[i] != '\n'
+        i += 1
+      end
+      next
+    end
+
+    # Block comment /* ... */
+    if !hash_comments and ch == '/' and nxt == '*'
+      depth: I32 = 1
+      i += 2
+      while i < n and depth > 0
+        if nested_block and i + 1 < n and text[i] == '/' and text[i + 1] == '*'
+          depth += 1
+          i += 2
+        elsif i + 1 < n and text[i] == '*' and text[i + 1] == '/'
+          depth -= 1
+          i += 2
+        else
+          i += 1
+        end
+      end
+      out.push(' ')
+      next
+    end
+
+    # D nested block comment /+ ... +/
+    if d_nested and ch == '/' and nxt == '+'
+      depth2: I32 = 1
+      i += 2
+      while i < n and depth2 > 0
+        if i + 1 < n and text[i] == '/' and text[i + 1] == '+'
+          depth2 += 1
+          i += 2
+        elsif i + 1 < n and text[i] == '+' and text[i + 1] == '/'
+          depth2 -= 1
+          i += 2
+        else
+          i += 1
+        end
+      end
+      out.push(' ')
+      next
+    end
+
+    out.push(ch)
+    i += 1
+  end
+
+  out.as_slice.to_string
+end
+
+def collapse_whitespace(cleaned: String) -> String
+  out = Array[U8].new()
+  in_ws = true
+  i: Usize = 0
+  while i < cleaned.len
+    ch = cleaned[i]
+    if str.is_space(ch)
+      if !in_ws
+        out.push(' ')
+        in_ws = true
+      end
+    else
+      out.push(ch)
+      in_ws = false
+    end
+    i += 1
+  end
+  if out.len > 0 and out[out.len - 1] == ' '
+    _ = out.pop()
+  end
+  out.as_slice.to_string
+end
+
+def match_multi_op_len(s: String, i: Usize) -> Usize
+  n = s.len
+  if i + 2 < n
+    a = s[i]
+    b = s[i + 1]
+    c = s[i + 2]
+    if (a == '<' and b == '<' and c == '=') or (a == '>' and b == '>' and c == '=') or (a == '.' and b == '.' and (c == '=' or c == '.'))
+      return 3
+    end
+  end
+  if i + 1 < n
+    a = s[i]
+    b = s[i + 1]
+    if b == '=' and (a == '=' or a == '!' or a == '<' or a == '>' or a == '+' or a == '-' or a == '*' or a == '/' or a == '%' or a == '&' or a == '|' or a == '^' or a == ':')
+      return 2
+    end
+    if (a == '&' and b == '&') or (a == '|' and b == '|') or (a == '<' and b == '<') or (a == '>' and b == '>') or (a == '-' and b == '>') or (a == '=' and b == '>') or (a == ':' and b == ':') or (a == '+' and b == '+') or (a == '-' and b == '-') or (a == '.' and b == '.')
+      return 2
+    end
+  end
+  1
+end
+
+class TokenInterner
+  table: map.Map[String, U32]
+  next_id: U32
+
+  def initialize()
+    @table = map.Map[String, U32].new()
+    @next_id = 1
+  end
+
+  def intern(tok: String) -> U32
+    found = @table.get(tok)
+    if found != nil
+      return found
+    end
+    id = @next_id
+    @next_id += 1
+    @table.set(tok, id)
+    id
+  end
+end
+
+def tokenize_interned(cleaned: String, lang_id: String, interner: TokenInterner) -> Array[U32]
+  toks = Array[U32].new()
+  n = cleaned.len
+  i: Usize = 0
+  backtick_raw = (lang_id == "go" or lang_id == "d")
+
+  while i < n
+    ch = cleaned[i]
+    if str.is_space(ch)
+      i += 1
+      next
+    end
+
+    if lang_id == "cs" and ch == '@' and i + 1 < n and cleaned[i + 1] == '"'
+      j = i + 2
+      while j < n
+        if cleaned[j] == '"'
+          j += 1
+          if j < n and cleaned[j] == '"'
+            j += 1
+            next
+          end
+          break
+        end
+        j += 1
+      end
+      toks.push(interner.intern(cleaned.slice(i, j).to_string))
+      i = j
+      next
+    end
+
+    if backtick_raw and ch == '`'
+      j = i + 1
+      while j < n and cleaned[j] != '`'
+        j += 1
+      end
+      if j < n
+        j += 1
+      end
+      toks.push(interner.intern(cleaned.slice(i, j).to_string))
+      i = j
+      next
+    end
+
+    if ch == '"'
+      j = i + 1
+      while j < n
+        if cleaned[j] == '\\' and j + 1 < n
+          j += 2
+        elsif cleaned[j] == '"'
+          j += 1
+          break
+        else
+          j += 1
+        end
+      end
+      toks.push(interner.intern(cleaned.slice(i, j).to_string))
+      i = j
+      next
+    end
+
+    if ch == '\''
+      if lang_id == "rs"
+        if i + 2 < n and cleaned[i + 1] != '\\' and cleaned[i + 2] == '\''
+          toks.push(interner.intern(cleaned.slice(i, i + 3).to_string))
+          i += 3
+          next
+        end
+        if i + 1 < n and cleaned[i + 1] == '\\'
+          j = i + 2
+          while j < n and cleaned[j] != '\'' and cleaned[j] != '\n'
+            j += 1
+          end
+          if j < n and cleaned[j] == '\''
+            toks.push(interner.intern(cleaned.slice(i, j + 1).to_string))
+            i = j + 1
+            next
+          end
+        end
+        j = i + 1
+        while j < n and is_ident_cont(cleaned[j])
+          j += 1
+        end
+        toks.push(interner.intern(cleaned.slice(i, j).to_string))
+        i = j
+        next
+      end
+      j = i + 1
+      while j < n
+        if cleaned[j] == '\\' and j + 1 < n
+          j += 2
+        elsif cleaned[j] == '\''
+          j += 1
+          break
+        else
+          j += 1
+        end
+      end
+      toks.push(interner.intern(cleaned.slice(i, j).to_string))
+      i = j
+      next
+    end
+
+    if is_ident_start(ch)
+      j = i + 1
+      while j < n and is_ident_cont(cleaned[j])
+        j += 1
+      end
+      toks.push(interner.intern(cleaned.slice(i, j).to_string))
+      i = j
+      next
+    end
+
+    if is_digit(ch)
+      j = i + 1
+      if ch == '0' and j < n and (cleaned[j] == 'x' or cleaned[j] == 'X' or cleaned[j] == 'b' or cleaned[j] == 'B' or cleaned[j] == 'o' or cleaned[j] == 'O')
+        j += 1
+        while j < n and is_ident_cont(cleaned[j])
+          j += 1
+        end
+      else
+        while j < n and (is_digit(cleaned[j]) or cleaned[j] == '_')
+          j += 1
+        end
+        if j + 1 < n and cleaned[j] == '.' and is_digit(cleaned[j + 1])
+          j += 1
+          while j < n and (is_digit(cleaned[j]) or cleaned[j] == '_')
+            j += 1
+          end
+        end
+        if j < n and (cleaned[j] == 'e' or cleaned[j] == 'E')
+          k = j + 1
+          if k < n and (cleaned[k] == '+' or cleaned[k] == '-')
+            k += 1
+          end
+          if k < n and is_digit(cleaned[k])
+            j = k + 1
+            while j < n and (is_digit(cleaned[j]) or cleaned[j] == '_')
+              j += 1
+            end
+          end
+        end
+        while j < n and is_ident_cont(cleaned[j])
+          j += 1
+        end
+      end
+      toks.push(interner.intern(cleaned.slice(i, j).to_string))
+      i = j
+      next
+    end
+
+    op_len = match_multi_op_len(cleaned, i)
+    toks.push(interner.intern(cleaned.slice(i, i + op_len).to_string))
+    i += op_len
+  end
+
+  toks
+end
+
+def count_lines_and_sloc(raw: String, out_loc: Ptr[I32], out_sloc: Ptr[I32]) -> Void
+  lines = str.split(raw, '\n')
+  loc = lines.len.to_i32
+  sloc: I32 = 0
+  i: Usize = 0
+  while i < lines.len
+    if str.trim(lines[i]).len > 0
+      sloc += 1
+    end
+    i += 1
+  end
+  out_loc.* = loc
+  out_sloc.* = sloc
+end
+
+# ---------------------------------------------------------------------------
+# 2D Classical MDS (Jacobi eigendecomposition) + Kruskal MST
+# ---------------------------------------------------------------------------
+
+struct MdsResult
+  x: StaticArray[F64, 8]
+  y: StaticArray[F64, 8]
+  var_exp: F64
+  stress: F64
+end
+
+def compute_mds_2d(mat: StaticArray[F64, 64]) -> MdsResult
+  n: Usize = num_langs
+  d2 = StaticArray[F64, 64].zero()
+  row_means = StaticArray[F64, 8].zero()
+  grand: F64 = 0.0
+
+  i: Usize = 0
+  while i < n
+    s: F64 = 0.0
+    j: Usize = 0
+    while j < n
+      v = mat[i * n + j]
+      sq = v * v
+      d2[i * n + j] = sq
+      s += sq
+      j += 1
+    end
+    row_means[i] = s / n.to_f64
+    grand += row_means[i]
+    i += 1
+  end
+  grand = grand / n.to_f64
+
+  a = StaticArray[F64, 64].zero()
+  v = StaticArray[F64, 64].zero()
+  i = 0
+  while i < n
+    j: Usize = 0
+    while j < n
+      a[i * n + j] = -0.5 * (d2[i * n + j] - row_means[i] - row_means[j] + grand)
+      if i == j
+        v[i * n + j] = 1.0
+      end
+      j += 1
+    end
+    i += 1
+  end
+
+  # Jacobi iterations on 8x8 symmetric matrix
+  iter: I32 = 0
+  while iter < 120
+    max_val: F64 = 0.0
+    p: Usize = 0
+    q: Usize = 1
+    i = 0
+    while i < n
+      j: Usize = i + 1
+      while j < n
+        av = a[i * n + j].fabs()
+        if av > max_val
+          max_val = av
+          p = i
+          q = j
+        end
+        j += 1
+      end
+      i += 1
+    end
+    if max_val < 0.000000000001
+      break
+    end
+
+    apq = a[p * n + q]
+    diff = a[q * n + q] - a[p * n + p]
+    t: F64 = 0.0
+    if apq.fabs() >= 0.000000000000001
+      phi = diff / (2.0 * apq)
+      t = 1.0 / (phi.fabs() + (phi * phi + 1.0).sqrt())
+      if phi < 0.0
+        t = -t
+      end
+    end
+    c = 1.0 / (1.0 + t * t).sqrt()
+    s = t * c
+    tau = s / (1.0 + c)
+
+    a[p * n + q] = 0.0
+    a[q * n + p] = 0.0
+    a[p * n + p] = a[p * n + p] - t * apq
+    a[q * n + q] = a[q * n + q] + t * apq
+
+    r: Usize = 0
+    while r < n
+      if r != p and r != q
+        arp = a[r * n + p]
+        arq = a[r * n + q]
+        np = arp - s * (arq + tau * arp)
+        nq = arq + s * (arp - tau * arq)
+        a[r * n + p] = np
+        a[p * n + r] = np
+        a[r * n + q] = nq
+        a[q * n + r] = nq
+      end
+      r += 1
+    end
+
+    r = 0
+    while r < n
+      vrp = v[r * n + p]
+      vrq = v[r * n + q]
+      v[r * n + p] = vrp - s * (vrq + tau * vrp)
+      v[r * n + q] = vrq + s * (vrp - tau * vrq)
+      r += 1
+    end
+    iter += 1
+  end
+
+  # Find top 2 eigenvalues
+  eig_idx = StaticArray[Usize, 8].zero()
+  eig_val = StaticArray[F64, 8].zero()
+  pos_sum: F64 = 0.0
+  i = 0
+  while i < n
+    eig_idx[i] = i
+    ev = a[i * n + i]
+    eig_val[i] = ev
+    if ev > 0.0
+      pos_sum += ev
+    end
+    i += 1
+  end
+
+  # Selection sort eigenvalues descending
+  i = 0
+  while i < n
+    best_k = i
+    j: Usize = i + 1
+    while j < n
+      if eig_val[j] > eig_val[best_k]
+        best_k = j
+      end
+      j += 1
+    end
+    if best_k != i
+      tv = eig_val[i]
+      eig_val[i] = eig_val[best_k]
+      eig_val[best_k] = tv
+      ti = eig_idx[i]
+      eig_idx[i] = eig_idx[best_k]
+      eig_idx[best_k] = ti
+    end
+    i += 1
+  end
+
+  l1 = eig_val[0]
+  if l1 < 0.0
+    l1 = 0.0
+  end
+  l2 = eig_val[1]
+  if l2 < 0.0
+    l2 = 0.0
+  end
+  s1 = l1.sqrt()
+  s2 = l2.sqrt()
+  i1 = eig_idx[0]
+  i2 = eig_idx[1]
+
+  xs = StaticArray[F64, 8].zero()
+  ys = StaticArray[F64, 8].zero()
+  i = 0
+  while i < n
+    xs[i] = v[i * n + i1] * s1
+    ys[i] = v[i * n + i2] * s2
+    i += 1
+  end
+
+  # Consistent sign orientation (C on left, H toward bottom/right)
+  if xs[0] > 0.0
+    i = 0
+    while i < n
+      xs[i] = -xs[i]
+      i += 1
+    end
+  end
+  if ys[n - 1] < 0.0
+    i = 0
+    while i < n
+      ys[i] = -ys[i]
+      i += 1
+    end
+  end
+
+  num: F64 = 0.0
+  den: F64 = 0.0
+  i = 0
+  while i < n
+    j: Usize = i + 1
+    while j < n
+      dij = mat[i * n + j]
+      dx = xs[i] - xs[j]
+      dy = ys[i] - ys[j]
+      dhat = (dx * dx + dy * dy).sqrt()
+      diff2 = dij - dhat
+      num += diff2 * diff2
+      den += dij * dij
+      j += 1
+    end
+    i += 1
+  end
+
+  stress: F64 = 0.0
+  if den > 0.0
+    stress = (num / den).sqrt()
+  end
+  var_exp: F64 = 1.0
+  if pos_sum > 0.0
+    var_exp = (l1 + l2) / pos_sum
+  end
+
+  MdsResult.new(xs, ys, var_exp, stress)
+end
+
+struct MstResult
+  u: StaticArray[I32, 7]
+  v: StaticArray[I32, 7]
+  count: I32
+  edge_mask: StaticArray[Bool, 64]
+end
+
+def uf_find(parent: Ptr[I32], x: I32) -> I32
+  cur = x
+  while parent[cur.to_usize] != cur
+    parent[cur.to_usize] = parent[parent[cur.to_usize].to_usize]
+    cur = parent[cur.to_usize]
+  end
+  cur
+end
+
+def compute_mst(mat: StaticArray[F64, 64]) -> MstResult
+  n: I32 = num_langs.to_i32
+  eu = StaticArray[I32, 28].zero()
+  ev = StaticArray[I32, 28].zero()
+  ew = StaticArray[F64, 28].zero()
+  ec: Usize = 0
+
+  i: I32 = 0
+  while i < n
+    j = i + 1
+    while j < n
+      eu[ec] = i
+      ev[ec] = j
+      ew[ec] = mat[(i * n + j).to_usize]
+      ec += 1
+      j += 1
+    end
+    i += 1
+  end
+
+  # Sort 28 edges by weight ascending
+  a: Usize = 0
+  while a < ec
+    best = a
+    b = a + 1
+    while b < ec
+      if ew[b] < ew[best]
+        best = b
+      end
+      b += 1
+    end
+    if best != a
+      tw = ew[a]
+      ew[a] = ew[best]
+      ew[best] = tw
+      tu = eu[a]
+      eu[a] = eu[best]
+      eu[best] = tu
+      tv = ev[a]
+      ev[a] = ev[best]
+      ev[best] = tv
+    end
+    a += 1
+  end
+
+  parent = StaticArray[I32, 8].zero()
+  k: I32 = 0
+  while k < n
+    parent[k.to_usize] = k
+    k += 1
+  end
+
+  out_u = StaticArray[I32, 7].zero()
+  out_v = StaticArray[I32, 7].zero()
+  mask = StaticArray[Bool, 64].zero()
+  cnt: I32 = 0
+
+  idx: Usize = 0
+  while idx < ec and cnt < n - 1
+    u = eu[idx]
+    v = ev[idx]
+    ru = uf_find(&parent[0], u)
+    rv = uf_find(&parent[0], v)
+    if ru != rv
+      parent[ru.to_usize] = rv
+      out_u[cnt.to_usize] = u
+      out_v[cnt.to_usize] = v
+      mask[(u * n + v).to_usize] = true
+      mask[(v * n + u).to_usize] = true
+      cnt += 1
+    end
+    idx += 1
+  end
+
+  MstResult.new(out_u, out_v, cnt, mask)
+end
+
+def compute_top2_mask(mat: StaticArray[F64, 64]) -> StaticArray[Bool, 64]
+  n: I32 = num_langs.to_i32
+  mask = StaticArray[Bool, 64].zero()
+  i: I32 = 0
+  while i < n
+    b1: I32 = -1
+    b2: I32 = -1
+    d1: F64 = 1000000000.0
+    d2: F64 = 1000000000.0
+    j: I32 = 0
+    while j < n
+      if j != i
+        d = mat[(i * n + j).to_usize]
+        if d < d1
+          d2 = d1
+          b2 = b1
+          d1 = d
+          b1 = j
+        elsif d < d2
+          d2 = d
+          b2 = j
+        end
+      end
+      j += 1
+    end
+    if b1 >= 0
+      mask[(i * n + b1).to_usize] = true
+      mask[(b1 * n + i).to_usize] = true
+    end
+    if b2 >= 0
+      mask[(i * n + b2).to_usize] = true
+      mask[(b2 * n + i).to_usize] = true
+    end
+    i += 1
+  end
+  mask
+end
+
+# ---------------------------------------------------------------------------
+# Dataset containers & computation
+# ---------------------------------------------------------------------------
+
+class BenchEntry
+  id: String
+  desc: String
+  is_mt: Bool
+  loc: StaticArray[I32, 8]
+  sloc: StaticArray[I32, 8]
+  chars: StaticArray[I32, 8]
+  tokens: StaticArray[I32, 8]
+  tok_norm: StaticArray[F64, 64]
+  tok_edits: StaticArray[I32, 64]
+  nchar_norm: StaticArray[F64, 64]
+  nchar_edits: StaticArray[I32, 64]
+  rchar_norm: StaticArray[F64, 64]
+  rchar_edits: StaticArray[I32, 64]
+
+  def initialize(@id: String, @desc: String, @is_mt: Bool)
+    @loc = StaticArray[I32, 8].zero()
+    @sloc = StaticArray[I32, 8].zero()
+    @chars = StaticArray[I32, 8].zero()
+    @tokens = StaticArray[I32, 8].zero()
+    @tok_norm = StaticArray[F64, 64].zero()
+    @tok_edits = StaticArray[I32, 64].zero()
+    @nchar_norm = StaticArray[F64, 64].zero()
+    @nchar_edits = StaticArray[I32, 64].zero()
+    @rchar_norm = StaticArray[F64, 64].zero()
+    @rchar_edits = StaticArray[I32, 64].zero()
+  end
+
+  def norm_at(metric: I32, i: Usize, j: Usize) -> F64
+    idx = i * num_langs + j
+    if metric == metric_token
+      return @tok_norm[idx]
+    elsif metric == metric_norm_char
+      return @nchar_norm[idx]
+    end
+    @rchar_norm[idx]
+  end
+
+  def edits_at(metric: I32, i: Usize, j: Usize) -> I32
+    idx = i * num_langs + j
+    if metric == metric_token
+      return @tok_edits[idx]
+    elsif metric == metric_norm_char
+      return @nchar_edits[idx]
+    end
+    @rchar_edits[idx]
+  end
+end
+
+class ScopeView
+  label: String
+  is_single: Bool
+  bench_count: I32
+  mat: StaticArray[F64, 64]
+  edits: StaticArray[F64, 64]
+  mds: MdsResult
+  mst: MstResult
+  top2: StaticArray[Bool, 64]
+  lang_loc: StaticArray[I32, 8]
+  lang_tokens: StaticArray[I32, 8]
+  lang_chars: StaticArray[I32, 8]
+  min_dist: F64
+  max_dist: F64
+  mean_dist: F64
+  closest_a: I32
+  closest_b: I32
+  farthest_a: I32
+  farthest_b: I32
+
+  def initialize(
+      @label: String,
+      @is_single: Bool,
+      @bench_count: I32,
+      @mat: StaticArray[F64, 64],
+      @edits: StaticArray[F64, 64],
+      @mds: MdsResult,
+      @mst: MstResult,
+      @top2: StaticArray[Bool, 64],
+      @lang_loc: StaticArray[I32, 8],
+      @lang_tokens: StaticArray[I32, 8],
+      @lang_chars: StaticArray[I32, 8]
+    )
+    @min_dist = 1000000000.0
+    @max_dist = -1.0
+    @mean_dist = 0.0
+    @closest_a = 0
+    @closest_b = 1
+    @farthest_a = 0
+    @farthest_b = 1
+
+    sum: F64 = 0.0
+    cnt: I32 = 0
+    i: Usize = 0
+    while i < num_langs
+      j = i + 1
+      while j < num_langs
+        d = @mat[i * num_langs + j]
+        sum += d
+        cnt += 1
+        if d < @min_dist
+          @min_dist = d
+          @closest_a = i.to_i32
+          @closest_b = j.to_i32
+        end
+        if d > @max_dist
+          @max_dist = d
+          @farthest_a = i.to_i32
+          @farthest_b = j.to_i32
+        end
+        j += 1
+      end
+      i += 1
+    end
+    if cnt > 0
+      @mean_dist = sum / cnt.to_f64
+    end
+  end
+end
+
+class LevDataset
+  root_dir: String
+  langs: Array[LangInfo]
+  benchmarks: Array[BenchEntry]
+  total_loc: I32
+  total_files: I32
+  compute_ms: F64
+  error_msg: String
+
+  def initialize(@root_dir: String)
+    @langs = get_languages()
+    @benchmarks = Array[BenchEntry].new()
+    @total_loc = 0
+    @total_files = 0
+    @compute_ms = 0.0
+    @error_msg = ""
+  end
+
+  def scope_count() -> I32
+    3 + @benchmarks.len.to_i32
+  end
+
+  def scope_labels() -> Array[String]
+    out = Array[String].new()
+    st_cnt: I32 = 0
+    mt_cnt: I32 = 0
+    i: Usize = 0
+    while i < @benchmarks.len
+      if @benchmarks[i].is_mt
+        mt_cnt += 1
+      else
+        st_cnt += 1
+      end
+      i += 1
+    end
+    out.push("All Benchmarks (#{@benchmarks.len})")
+    out.push("Single-Threaded 01-15 (#{st_cnt})")
+    out.push("Multi-Threaded 16-20 (#{mt_cnt})")
+    i = 0
+    while i < @benchmarks.len
+      b = @benchmarks[i]
+      out.push("#{b.id} — #{b.desc}")
+      i += 1
+    end
+    out
+  end
+
+  def build_scope_view(scope_idx: I32, metric: I32) -> ScopeView
+    mat = StaticArray[F64, 64].zero()
+    edits = StaticArray[F64, 64].zero()
+    locs = StaticArray[I32, 8].zero()
+    toks = StaticArray[I32, 8].zero()
+    chs = StaticArray[I32, 8].zero()
+
+    if scope_idx >= 3 and (scope_idx - 3).to_usize < @benchmarks.len
+      b = @benchmarks[(scope_idx - 3).to_usize]
+      i: Usize = 0
+      while i < num_langs
+        locs[i] = b.loc[i]
+        toks[i] = b.tokens[i]
+        chs[i] = b.chars[i]
+        j: Usize = 0
+        while j < num_langs
+          mat[i * num_langs + j] = b.norm_at(metric, i, j)
+          edits[i * num_langs + j] = b.edits_at(metric, i, j).to_f64
+          j += 1
+        end
+        i += 1
+      end
+      mds = compute_mds_2d(mat)
+      mst = compute_mst(mat)
+      top2 = compute_top2_mask(mat)
+      return ScopeView.new("#{b.id}", true, 1, mat, edits, mds, mst, top2, locs, toks, chs)
+    end
+
+    lbl = "All Benchmarks"
+    if scope_idx == 1
+      lbl = "Single-Threaded (01-15)"
+    elsif scope_idx == 2
+      lbl = "Multi-Threaded (16-20)"
+    end
+
+    cnt: I32 = 0
+    bi: Usize = 0
+    while bi < @benchmarks.len
+      b = @benchmarks[bi]
+      include = true
+      if scope_idx == 1 and b.is_mt
+        include = false
+      elsif scope_idx == 2 and !b.is_mt
+        include = false
+      end
+      if include
+        cnt += 1
+        i: Usize = 0
+        while i < num_langs
+          locs[i] = locs[i] + b.loc[i]
+          toks[i] = toks[i] + b.tokens[i]
+          chs[i] = chs[i] + b.chars[i]
+          j: Usize = i + 1
+          while j < num_langs
+            idx = i * num_langs + j
+            mat[idx] = mat[idx] + b.norm_at(metric, i, j)
+            edits[idx] = edits[idx] + b.edits_at(metric, i, j).to_f64
+            j += 1
+          end
+          i += 1
+        end
+      end
+      bi += 1
+    end
+
+    if cnt > 0
+      inv = 1.0 / cnt.to_f64
+      i: Usize = 0
+      while i < num_langs
+        j = i + 1
+        while j < num_langs
+          m_val = mat[i * num_langs + j] * inv
+          e_val = edits[i * num_langs + j] * inv
+          mat[i * num_langs + j] = m_val
+          mat[j * num_langs + i] = m_val
+          edits[i * num_langs + j] = e_val
+          edits[j * num_langs + i] = e_val
+          j += 1
+        end
+        i += 1
+      end
+    end
+
+    mds2 = compute_mds_2d(mat)
+    mst2 = compute_mst(mat)
+    top2_2 = compute_top2_mask(mat)
+    ScopeView.new(lbl, false, cnt, mat, edits, mds2, mst2, top2_2, locs, toks, chs)
+  end
+end
+
+def sort_strings(arr: Array[String]) -> Void
+  i: Usize = 0
+  while i < arr.len
+    best = i
+    j = i + 1
+    while j < arr.len
+      if fs.str_less_fs(arr[j], arr[best])
+        best = j
+      end
+      j += 1
+    end
+    if best != i
+      tmp = arr[i]
+      arr[i] = arr[best]
+      arr[best] = tmp
+    end
+    i += 1
+  end
+end
+
+def compute_dataset(root_dir: String) -> LevDataset
+  t0 = time.monotonic_ns()
+  ds = LevDataset.new(root_dir)
+  broot = path.join(root_dir, "benchmarks")
+  if !fs.is_dir(broot)
+    ds.error_msg = "benchmarks directory not found at '#{broot}'"
+    return ds
+  end
+
+  names = Array[String].new()
+  match fs.list_names(broot)
+  when .ok(v)
+    names = v
+  when .err(_)
+    ds.error_msg = "failed to list '#{broot}'"
+    return ds
+  end
+  sort_strings(names)
+
+  bi: Usize = 0
+  while bi < names.len
+    bname = names[bi]
+    bdir = path.join(broot, bname)
+    if !fs.is_dir(bdir)
+      bi += 1
+      next
+    end
+
+    raw_strs = Array[String].new()
+    norm_strs = Array[String].new()
+    tok_lists = Array[Array[U32]].new()
+    interner = TokenInterner.new()
+    bnum = bench_number(bname)
+    entry = BenchEntry.new(bname, bench_description(bname), bnum >= 16)
+
+    missing = false
+    li: Usize = 0
+    while li < num_langs
+      lang = ds.langs[li]
+      fpath = path.join(bdir, "bench.#{lang.ext}")
+      content_opt = fs.read_file(fpath)
+      if content_opt == nil
+        missing = true
+        break
+      end
+      raw = normalize_newlines(content_opt)
+      cleaned = strip_comments(raw, lang.id)
+      norm = collapse_whitespace(cleaned)
+      toks = tokenize_interned(cleaned, lang.id, interner)
+
+      loc_v: I32 = 0
+      sloc_v: I32 = 0
+      count_lines_and_sloc(raw, &loc_v, &sloc_v)
+      entry.loc[li] = loc_v
+      entry.sloc[li] = sloc_v
+      entry.chars[li] = raw.len.to_i32
+      entry.tokens[li] = toks.len.to_i32
+
+      raw_strs.push(raw)
+      norm_strs.push(norm)
+      tok_lists.push(toks)
+      li += 1
+    end
+
+    if !missing
+      i: Usize = 0
+      while i < num_langs
+        j = i + 1
+        while j < num_langs
+          # Token Levenshtein
+          t_a = tok_lists[i].as_slice
+          t_b = tok_lists[j].as_slice
+          td = levenshtein_u32(t_a, t_b)
+          t_den = t_a.len
+          if t_b.len > t_den
+            t_den = t_b.len
+          end
+          if t_den == 0
+            t_den = 1
+          end
+          tn = td.to_f64 / t_den.to_f64
+          entry.tok_norm[i * num_langs + j] = tn
+          entry.tok_norm[j * num_langs + i] = tn
+          entry.tok_edits[i * num_langs + j] = td.to_i32
+          entry.tok_edits[j * num_langs + i] = td.to_i32
+
+          # Normalized Char Levenshtein
+          nc_a = norm_strs[i].slice(0, norm_strs[i].len)
+          nc_b = norm_strs[j].slice(0, norm_strs[j].len)
+          ncd = levenshtein_bytes(nc_a, nc_b)
+          nc_den = nc_a.len
+          if nc_b.len > nc_den
+            nc_den = nc_b.len
+          end
+          if nc_den == 0
+            nc_den = 1
+          end
+          ncn = ncd.to_f64 / nc_den.to_f64
+          entry.nchar_norm[i * num_langs + j] = ncn
+          entry.nchar_norm[j * num_langs + i] = ncn
+          entry.nchar_edits[i * num_langs + j] = ncd.to_i32
+          entry.nchar_edits[j * num_langs + i] = ncd.to_i32
+
+          # Raw Char Levenshtein
+          rc_a = raw_strs[i].slice(0, raw_strs[i].len)
+          rc_b = raw_strs[j].slice(0, raw_strs[j].len)
+          rcd = levenshtein_bytes(rc_a, rc_b)
+          rc_den = rc_a.len
+          if rc_b.len > rc_den
+            rc_den = rc_b.len
+          end
+          if rc_den == 0
+            rc_den = 1
+          end
+          rcn = rcd.to_f64 / rc_den.to_f64
+          entry.rchar_norm[i * num_langs + j] = rcn
+          entry.rchar_norm[j * num_langs + i] = rcn
+          entry.rchar_edits[i * num_langs + j] = rcd.to_i32
+          entry.rchar_edits[j * num_langs + i] = rcd.to_i32
+
+          j += 1
+        end
+        i += 1
+      end
+
+      li = 0
+      while li < num_langs
+        ds.total_loc += entry.loc[li]
+        li += 1
+      end
+      ds.total_files += num_langs.to_i32
+      ds.benchmarks.push(entry)
+    end
+    bi += 1
+  end
+
+  ds.compute_ms = (time.monotonic_ns() - t0).to_f64 / 1000000.0
+  ds
+end
+
+# ---------------------------------------------------------------------------
+# Formatting helpers
+# ---------------------------------------------------------------------------
+
+def fmt_f3(v: F64) -> String
+  neg = v < 0.0
+  av = v.fabs()
+  scaled = (av * 1000.0 + 0.5).to_i64
+  whole = scaled / 1000
+  frac = scaled % 1000
+  fstr = "#{frac}"
+  if frac < 10
+    fstr = "00#{frac}"
+  elsif frac < 100
+    fstr = "0#{frac}"
+  end
+  if neg
+    return "-#{whole}.#{fstr}"
+  end
+  "#{whole}.#{fstr}"
+end
+
+def fmt_f2(v: F64) -> String
+  neg = v < 0.0
+  av = v.fabs()
+  scaled = (av * 100.0 + 0.5).to_i64
+  whole = scaled / 100
+  frac = scaled % 100
+  fstr = "#{frac}"
+  if frac < 10
+    fstr = "0#{frac}"
+  end
+  if neg
+    return "-#{whole}.#{fstr}"
+  end
+  "#{whole}.#{fstr}"
+end
+
+def fmt_f1(v: F64) -> String
+  neg = v < 0.0
+  av = v.fabs()
+  scaled = (av * 10.0 + 0.5).to_i64
+  whole = scaled / 10
+  frac = scaled % 10
+  if neg
+    return "-#{whole}.#{frac}"
+  end
+  "#{whole}.#{frac}"
+end
+
+def fmt_pct1(frac: F64) -> String
+  fmt_f1(frac * 100.0) + "%"
+end
+
+def pad_right(s: String, width: Usize) -> String
+  if s.len >= width
+    return s
+  end
+  s + str.repeat(" ", (width - s.len).to_i64)
+end
+
+def pad_left(s: String, width: Usize) -> String
+  if s.len >= width
+    return s
+  end
+  str.repeat(" ", (width - s.len).to_i64) + s
+end
+
+def print_lev_summary(ds: LevDataset, metric: I32, scope_idx: I32 = 0) -> Void
+  view = ds.build_scope_view(scope_idx, metric)
+  puts("Analyzed #{ds.total_files} files across #{ds.benchmarks.len} benchmarks x #{num_langs} languages (#{ds.total_loc} LOC) in #{fmt_f1(ds.compute_ms)} ms")
+  puts("Scope    : #{view.label}")
+  puts("Metric   : #{metric_label(metric)} (0.000 = identical, 1.000 = disjoint)")
+  puts("2D MDS   : variance explained = #{fmt_pct1(view.mds.var_exp)}, Kruskal stress = #{fmt_f3(view.mds.stress)}")
+  puts("")
+
+  hdr = "| Lang |"
+  sep = "| :--- |"
+  i: Usize = 0
+  while i < num_langs
+    hdr = hdr + " " + pad_left(ds.langs[i].name, 5) + " |"
+    sep = sep + " ----: |"
+    i += 1
+  end
+  puts(hdr)
+  puts(sep)
+
+  i = 0
+  while i < num_langs
+    row = "| " + pad_right(ds.langs[i].name, 4) + " |"
+    j: Usize = 0
+    while j < num_langs
+      if i == j
+        row = row + "     - |"
+      else
+        row = row + " " + pad_left(fmt_f3(view.mat[i * num_langs + j]), 5) + " |"
+      end
+      j += 1
+    end
+    puts(row)
+    i += 1
+  end
+
+  puts("")
+  ca = ds.langs[view.closest_a.to_usize].name
+  cb = ds.langs[view.closest_b.to_usize].name
+  fa = ds.langs[view.farthest_a.to_usize].name
+  fb = ds.langs[view.farthest_b.to_usize].name
+  puts("Closest pair  : #{ca} <-> #{cb} (dist=#{fmt_f3(view.min_dist)}, similarity=#{fmt_pct1(1.0 - view.min_dist)})")
+  puts("Farthest pair : #{fa} <-> #{fb} (dist=#{fmt_f3(view.max_dist)}, similarity=#{fmt_pct1(1.0 - view.max_dist)})")
+end

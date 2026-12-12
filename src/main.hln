@@ -1,0 +1,434 @@
+# Pure-H CLI launcher (`hlbench`) for running hbench workloads,
+# computing cross-language Levenshtein distances, and launching the native GUI.
+
+import "std/fs" as fs
+import "std/io" as io
+import "std/process" as process
+import "std/str" as str
+import "hlwin/events"
+import "hlwin/window"
+import "levenshtein" as lev
+import "runner" as runner
+import "gui" as gui
+
+extern "C" def c_isatty(fd: I32) -> I32 = "isatty"
+
+def print_usage() -> Void
+  puts("hlbench — native H benchmark launcher & Levenshtein distance explorer")
+  puts("")
+  puts("Usage:")
+  puts("  hlbench                            Open interactive benchmark menu")
+  puts("  hlbench all [run flags]            Run all 20 benchmarks")
+  puts("  hlbench st [run flags]             Run single-threaded suite (01..15)")
+  puts("  hlbench mt [run flags]             Run multi-threaded suite (16..20)")
+  puts("  hlbench run <targets...> [flags]   Run chosen benchmarks (numbers, ranges, or names)")
+  puts("  hlbench check [targets...] [flags] Compile and verify RESULT= parity only")
+  puts("  hlbench list                       List all 20 benchmarks")
+  puts("  hlbench lev [--metric token|norm|raw] [--scope all|st|mt|<bench>]")
+  puts("                                     Print cross-language Levenshtein distance table")
+  puts("  hlbench gui [--light] [--headless [ppm]] [--backend auto|wayland|x11]")
+  puts("                                     Launch native H desktop Levenshtein graph GUI")
+  puts("  hlbench menu                       Force interactive terminal menu")
+  puts("")
+  puts("Run flags:")
+  puts("  --langs c,c3,rs,d,v,go,cs,h   Comma-separated languages")
+  puts("  --cc gcc|clang                C compiler binary (default: gcc)")
+  puts("  --warmup N                    Warmup runs per binary (default: 1)")
+  puts("  --runs N                      Timed runs per binary (default: 5)")
+  puts("  --check-only                  Compile and parity-check without timing")
+  puts("  --dir <path>                  Override hbench repository root")
+  puts("")
+  puts("Examples:")
+  puts("  hlbench all --warmup 1 --runs 5")
+  puts("  hlbench 1 6 14 --langs c,rs,h")
+  puts("  hlbench 1-5 --check-only")
+  puts("  hlbench gui")
+end
+
+def parse_run_args(argv: Array[String], start_idx: Usize, opts: runner.RunOptions) -> I32
+  i = start_idx
+  while i < argv.len
+    arg = argv[i]
+    if arg == "-h" or arg == "--help"
+      print_usage()
+      return -1
+    elsif arg == "--check-only"
+      opts.check_only = true
+    elsif arg == "--langs" and i + 1 < argv.len
+      i += 1
+      parsed = runner.parse_langs_csv(argv[i])
+      if parsed.len == 0
+        process.eputs("hlbench: empty '--langs' list")
+        return 2
+      end
+      opts.langs = parsed
+    elsif arg == "--cc" and i + 1 < argv.len
+      i += 1
+      opts.cc = argv[i]
+    elsif arg == "--suite" and i + 1 < argv.len
+      i += 1
+      opts.suite = str.to_lower(argv[i])
+    elsif arg == "--only" and i + 1 < argv.len
+      i += 1
+      opts.targets.push(argv[i])
+    elsif arg == "--warmup" and i + 1 < argv.len
+      i += 1
+      w_opt = str.parse_i64(argv[i])
+      if w_opt == nil or w_opt < 0
+        process.eputs("hlbench: invalid '--warmup' value '#{argv[i]}'")
+        return 2
+      end
+      opts.warmup = w_opt.to_i32
+    elsif arg == "--runs" and i + 1 < argv.len
+      i += 1
+      r_opt = str.parse_i64(argv[i])
+      if r_opt == nil or r_opt <= 0
+        process.eputs("hlbench: invalid '--runs' value '#{argv[i]}'")
+        return 2
+      end
+      opts.runs = r_opt.to_i32
+    elsif arg == "--dir" and i + 1 < argv.len
+      i += 1
+      opts.root_dir = lev.resolve_hbench_root(argv[i])
+    elsif str.starts_with(arg, "-")
+      process.eputs("hlbench: unknown option '#{arg}'")
+      return 2
+    else
+      opts.targets.push(arg)
+    end
+    i += 1
+  end
+  0
+end
+
+def run_interactive_menu(root_dir: String) -> I32
+  reader = io.BufReader.new(fs.stdin_file())
+  defer reader.close()
+
+  puts("hlbench — Cross-Language Benchmark Suite (20 benchmarks x 8 languages)")
+  puts("")
+  puts("  [1] Run all benchmarks (01..20)")
+  puts("  [2] Run single-threaded suite (01..15)")
+  puts("  [3] Run multi-threaded suite (16..20)")
+  puts("  [4] Choose specific benchmark(s)")
+  puts("  [5] Parity check only (--check-only)")
+  puts("  [6] Levenshtein distance summary (CLI table)")
+  puts("  [7] Open Levenshtein distance GUI (native desktop)")
+  puts("  [q] Quit")
+  puts("")
+
+  ch_opt = runner.read_prompt(reader, "Select an option [1-7, q]: ")
+  if ch_opt == nil
+    return 0
+  end
+  ch = str.to_lower(str.trim(ch_opt))
+  if ch.len == 0 or ch == "q" or ch == "quit" or ch == "exit"
+    return 0
+  end
+
+  if ch == "1"
+    opts = runner.RunOptions.new(root_dir)
+    opts.suite = "all"
+    if !runner.prompt_run_settings(reader, opts)
+      return 0
+    end
+    return runner.run_benchmarks(opts)
+  elsif ch == "2"
+    opts = runner.RunOptions.new(root_dir)
+    opts.suite = "st"
+    if !runner.prompt_run_settings(reader, opts)
+      return 0
+    end
+    return runner.run_benchmarks(opts)
+  elsif ch == "3"
+    opts = runner.RunOptions.new(root_dir)
+    opts.suite = "mt"
+    if !runner.prompt_run_settings(reader, opts)
+      return 0
+    end
+    return runner.run_benchmarks(opts)
+  elsif ch == "4"
+    puts("")
+    runner.print_benchmark_list(root_dir)
+    puts("")
+    t_opt = runner.read_prompt(reader, "Enter numbers, ranges, or names (e.g. 1 6 14 or 1-5 or sha256): ")
+    if t_opt == nil
+      return 0
+    end
+    t_raw = str.trim(t_opt)
+    if t_raw.len == 0
+      return 0
+    end
+    opts = runner.RunOptions.new(root_dir)
+    parts = str.fields(t_raw)
+    pi: Usize = 0
+    while pi < parts.len
+      opts.targets.push(parts[pi])
+      pi += 1
+    end
+    if !runner.prompt_run_settings(reader, opts)
+      return 0
+    end
+    return runner.run_benchmarks(opts)
+  elsif ch == "5"
+    t_opt = runner.read_prompt(reader, "Benchmarks to parity-check [all, or e.g. 1-5, sha256]: ")
+    if t_opt == nil
+      return 0
+    end
+    opts = runner.RunOptions.new(root_dir)
+    opts.check_only = true
+    t_raw = str.trim(t_opt)
+    if t_raw.len > 0 and str.to_lower(t_raw) != "all"
+      parts = str.fields(t_raw)
+      pi: Usize = 0
+      while pi < parts.len
+        opts.targets.push(parts[pi])
+        pi += 1
+      end
+    end
+    if !runner.prompt_run_settings(reader, opts)
+      return 0
+    end
+    return runner.run_benchmarks(opts)
+  elsif ch == "6"
+    ds = lev.compute_dataset(root_dir)
+    if ds.error_msg.len > 0
+      process.eputs("hlbench: #{ds.error_msg}")
+      return 1
+    end
+    lev.print_lev_summary(ds, lev.metric_token, 0)
+    return 0
+  elsif ch == "7"
+    cfg = gui.GuiConfig.new()
+    cfg.root_dir = root_dir
+    return gui.run_gui(cfg)
+  end
+
+  process.eputs("hlbench: unknown menu option '#{ch}'")
+  2
+end
+
+def run_lev_cmd(root_dir: String, argv: Array[String], start_idx: Usize) -> I32
+  metric = lev.metric_token
+  scope_str = "all"
+  explicit_dir = root_dir
+  i = start_idx
+  while i < argv.len
+    arg = argv[i]
+    if arg == "-h" or arg == "--help"
+      puts("Usage: hlbench lev [--metric token|norm|raw] [--scope all|st|mt|<bench>] [--dir <path>]")
+      return 0
+    elsif arg == "--metric" and i + 1 < argv.len
+      i += 1
+      m = str.to_lower(argv[i])
+      if m == "token"
+        metric = lev.metric_token
+      elsif m == "norm" or m == "norm_char"
+        metric = lev.metric_norm_char
+      elsif m == "raw" or m == "raw_char"
+        metric = lev.metric_raw_char
+      else
+        process.eputs("hlbench lev: invalid metric '#{argv[i]}'")
+        return 2
+      end
+    elsif arg == "--scope" and i + 1 < argv.len
+      i += 1
+      scope_str = argv[i]
+    elsif arg == "--dir" and i + 1 < argv.len
+      i += 1
+      explicit_dir = lev.resolve_hbench_root(argv[i])
+    else
+      process.eputs("hlbench lev: unknown argument '#{arg}'")
+      return 2
+    end
+    i += 1
+  end
+
+  ds = lev.compute_dataset(explicit_dir)
+  if ds.error_msg.len > 0
+    process.eputs("hlbench lev: #{ds.error_msg}")
+    return 1
+  end
+
+  scope_idx: I32 = 0
+  low = str.to_lower(scope_str)
+  if low == "all"
+    scope_idx = 0
+  elsif low == "st"
+    scope_idx = 1
+  elsif low == "mt"
+    scope_idx = 2
+  else
+    found = false
+    bi: Usize = 0
+    while bi < ds.benchmarks.len
+      if str.contains(str.to_lower(ds.benchmarks[bi].id), low)
+        scope_idx = 3 + bi.to_i32
+        found = true
+        break
+      end
+      bi += 1
+    end
+    if !found
+      process.eputs("hlbench lev: unknown scope '#{scope_str}'")
+      return 2
+    end
+  end
+
+  lev.print_lev_summary(ds, metric, scope_idx)
+  0
+end
+
+def run_gui_cmd(root_dir: String, argv: Array[String], start_idx: Usize) -> I32
+  cfg = gui.GuiConfig.new()
+  cfg.root_dir = root_dir
+  i = start_idx
+  while i < argv.len
+    arg = argv[i]
+    if arg == "-h" or arg == "--help"
+      puts("Usage: hlbench gui [--dir <path>] [--metric token|norm|raw] [--layout force|mds|radial] [--light] [--headless [<ppm>]] [--backend auto|wayland|x11]")
+      return 0
+    elsif arg == "--light"
+      cfg.dark_mode = false
+    elsif arg == "--dir" and i + 1 < argv.len
+      i += 1
+      cfg.root_dir = argv[i]
+    elsif arg == "--metric" and i + 1 < argv.len
+      i += 1
+      m = str.to_lower(argv[i])
+      if m == "token"
+        cfg.initial_metric = lev.metric_token
+      elsif m == "norm" or m == "norm_char"
+        cfg.initial_metric = lev.metric_norm_char
+      elsif m == "raw" or m == "raw_char"
+        cfg.initial_metric = lev.metric_raw_char
+      end
+    elsif arg == "--layout" and i + 1 < argv.len
+      i += 1
+      l = str.to_lower(argv[i])
+      if l == "force"
+        cfg.initial_layout = gui.layout_force
+      elsif l == "mds"
+        cfg.initial_layout = gui.layout_mds
+      elsif l == "radial"
+        cfg.initial_layout = gui.layout_radial
+      end
+    elsif arg == "--tab" and i + 1 < argv.len
+      i += 1
+      t_opt = str.parse_i64(argv[i])
+      if t_opt != nil and t_opt >= 0 and t_opt <= 2
+        cfg.initial_tab = t_opt.to_i32
+      end
+    elsif arg == "--headless"
+      cfg.headless = true
+      if i + 1 < argv.len and argv[i + 1].len > 0 and argv[i + 1][0] != '-'
+        i += 1
+        cfg.headless_out = argv[i]
+      end
+    elsif arg == "--max-frames" and i + 1 < argv.len
+      i += 1
+      n_opt = str.parse_i64(argv[i])
+      if n_opt != nil and n_opt > 0
+        cfg.max_frames = n_opt.to_i32
+      end
+    elsif arg == "--backend" and i + 1 < argv.len
+      i += 1
+      cfg.backend = parse_backend_name(argv[i])
+    else
+      process.eputs("hlbench gui: unknown argument '#{arg}'")
+      return 2
+    end
+    i += 1
+  end
+  gui.run_gui(cfg)
+end
+
+def main() -> I32
+  argv = process.args()
+  root_dir = lev.resolve_hbench_root("")
+
+  if argv.len <= 1
+    if c_isatty(0) != 0
+      return run_interactive_menu(root_dir)
+    end
+    print_usage()
+    return 0
+  end
+
+  cmd = str.to_lower(argv[1])
+  if cmd == "-h" or cmd == "--help" or cmd == "help"
+    print_usage()
+    return 0
+  elsif cmd == "-v" or cmd == "--version"
+    puts("hlbench 0.2.0")
+    return 0
+  elsif cmd == "menu"
+    return run_interactive_menu(root_dir)
+  elsif cmd == "list" or cmd == "ls"
+    runner.print_benchmark_list(root_dir)
+    return 0
+  elsif cmd == "gui" or cmd == "graph"
+    return run_gui_cmd(root_dir, argv, 2)
+  elsif cmd == "lev" or cmd == "levenshtein" or cmd == "distance"
+    return run_lev_cmd(root_dir, argv, 2)
+  elsif cmd == "all"
+    opts = runner.RunOptions.new(root_dir)
+    opts.suite = "all"
+    prc = parse_run_args(argv, 2, opts)
+    if prc == -1
+      return 0
+    elsif prc != 0
+      return prc
+    end
+    return runner.run_benchmarks(opts)
+  elsif cmd == "st" or cmd == "single"
+    opts = runner.RunOptions.new(root_dir)
+    opts.suite = "st"
+    prc = parse_run_args(argv, 2, opts)
+    if prc == -1
+      return 0
+    elsif prc != 0
+      return prc
+    end
+    return runner.run_benchmarks(opts)
+  elsif cmd == "mt" or cmd == "multi"
+    opts = runner.RunOptions.new(root_dir)
+    opts.suite = "mt"
+    prc = parse_run_args(argv, 2, opts)
+    if prc == -1
+      return 0
+    elsif prc != 0
+      return prc
+    end
+    return runner.run_benchmarks(opts)
+  elsif cmd == "check"
+    opts = runner.RunOptions.new(root_dir)
+    opts.check_only = true
+    prc = parse_run_args(argv, 2, opts)
+    if prc == -1
+      return 0
+    elsif prc != 0
+      return prc
+    end
+    return runner.run_benchmarks(opts)
+  elsif cmd == "run"
+    opts = runner.RunOptions.new(root_dir)
+    prc = parse_run_args(argv, 2, opts)
+    if prc == -1
+      return 0
+    elsif prc != 0
+      return prc
+    end
+    return runner.run_benchmarks(opts)
+  end
+
+  # Direct shorthand: e.g. `hlbench 1 6 14 --langs c,h`
+  opts = runner.RunOptions.new(root_dir)
+  prc = parse_run_args(argv, 1, opts)
+  if prc == -1
+    return 0
+  elsif prc != 0
+    return prc
+  end
+  runner.run_benchmarks(opts)
+end

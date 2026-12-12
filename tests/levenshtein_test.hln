@@ -1,0 +1,78 @@
+# Unit tests for exact Levenshtein DP, tokenizer, 2D MDS, and MST.
+
+import "std/test" as test
+import "levenshtein" as lev
+
+def test_levenshtein_bytes_basic() -> Void
+  a = "kitten"
+  b = "sitting"
+  test.assert_eq_u64(lev.levenshtein_bytes(a.slice(0, a.len), b.slice(0, b.len)).to_u64, 3, "kitten->sitting")
+
+  c = "saturday"
+  d = "sunday"
+  test.assert_eq_u64(lev.levenshtein_bytes(c.slice(0, c.len), d.slice(0, d.len)).to_u64, 3, "saturday->sunday")
+
+  empty = ""
+  test.assert_eq_u64(lev.levenshtein_bytes(empty.slice(0, 0), a.slice(0, a.len)).to_u64, 6, "empty->kitten")
+  test.assert_eq_u64(lev.levenshtein_bytes(a.slice(0, a.len), a.slice(0, a.len)).to_u64, 0, "identical")
+
+  # Multi-word (>64, >128, >256 bytes) Myers vs DP exact parity
+  state: U64 = 0x123456789ABCDEF1
+  tc: I32 = 0
+  while tc < 30
+    na = (1 + (tc * 17) % 240).to_usize
+    nb = (1 + (tc * 29 + 11) % 240).to_usize
+    ba = Array[U8].new()
+    bb = Array[U8].new()
+    k: Usize = 0
+    while k < na
+      state = state * 6364136223846793005 + 1
+      ba.push(('a' + ((state >> 32) % 6).to_u8))
+      k += 1
+    end
+    k = 0
+    while k < nb
+      state = state * 6364136223846793005 + 1
+      bb.push(('a' + ((state >> 32) % 6).to_u8))
+      k += 1
+    end
+    got = lev.levenshtein_bytes(ba.as_slice, bb.as_slice).to_u64
+    exp = lev.levenshtein_bytes_dp(ba.as_slice, bb.as_slice).to_u64
+    test.assert_eq_u64(got, exp, "myers multi-word parity")
+    tc += 1
+  end
+end
+
+def test_levenshtein_tokens_and_comments() -> Void
+  interner = lev.TokenInterner.new()
+  c_src = "// comment\nint x = 1 + 2;"
+  h_src = "# comment\nx = 1 + 2"
+  c_toks = lev.tokenize_interned(lev.strip_comments(c_src, "c"), "c", interner)
+  h_toks = lev.tokenize_interned(lev.strip_comments(h_src, "h"), "h", interner)
+  test.assert_eq_u64(c_toks.len.to_u64, 7, "c token count")
+  test.assert_eq_u64(h_toks.len.to_u64, 5, "h token count")
+  test.assert_eq_u64(lev.levenshtein_u32(c_toks.as_slice, h_toks.as_slice).to_u64, 2, "c vs h token distance")
+end
+
+def test_mds_and_mst_properties() -> Void
+  mat = StaticArray[F64, 64].zero()
+  i: Usize = 0
+  while i < 8
+    j: Usize = 0
+    while j < 8
+      if i != j
+        diff = (i.to_i32 - j.to_i32)
+        if diff < 0
+          diff = -diff
+        end
+        mat[i * 8 + j] = diff.to_f64 * 0.1
+      end
+      j += 1
+    end
+    i += 1
+  end
+  mds = lev.compute_mds_2d(mat)
+  test.assert(mds.var_exp > 0.9, "1D metric variance explained > 0.9")
+  mst = lev.compute_mst(mat)
+  test.assert_eq_i64(mst.count.to_i64, 7, "mst edge count for 8 nodes")
+end

@@ -1,0 +1,12 @@
+[package]
+name = "hbench"
+version = "0.2.0"
+
+[build]
+entry = "src/main.hln"
+opt = 2
+
+[dependencies]
+hlgui = "../hllibs/hlgui"
+hlgraphics = "../hllibs/hlgraphics"
+hlwin = "../hllibs/hlwin"

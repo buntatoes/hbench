@@ -1,0 +1,104 @@
+# Standalone native H desktop GUI entry point (`hlbench-gui`).
+
+import "std/process" as process
+import "std/str" as str
+import "hlwin/events"
+import "hlwin/window"
+import "levenshtein" as lev
+import "gui" as gui
+
+def print_gui_usage() -> Void
+  puts("Usage:")
+  puts("  hlbench-gui [--dir <path>] [--metric token|norm|raw] [--layout force|mds|radial] [--tab 0|1|2]")
+  puts("              [--light] [--headless [<ppm>]] [--max-frames <n>] [--backend auto|wayland|x11]")
+  puts("  hlbench-gui -h | --help")
+  puts("  hlbench-gui -V | --version")
+end
+
+def main() -> I32
+  argv = process.args()
+  cfg = GuiConfig.new()
+  i: Usize = 1
+  while i < argv.len
+    arg = argv[i]
+    if arg == "-h" or arg == "--help"
+      print_gui_usage()
+      return 0
+    elsif arg == "-V" or arg == "--version"
+      puts("hlbench-gui 0.2.0")
+      return 0
+    elsif arg == "--light"
+      cfg.dark_mode = false
+    elsif arg == "--dir" and i + 1 < argv.len
+      i += 1
+      cfg.root_dir = argv[i]
+    elsif arg == "--metric" and i + 1 < argv.len
+      i += 1
+      m = str.to_lower(argv[i])
+      if m == "token"
+        cfg.initial_metric = lev.metric_token
+      elsif m == "norm" or m == "norm_char"
+        cfg.initial_metric = lev.metric_norm_char
+      elsif m == "raw" or m == "raw_char"
+        cfg.initial_metric = lev.metric_raw_char
+      else
+        process.eputs("hlbench-gui: invalid metric '#{argv[i]}' (expected token, norm, or raw)")
+        return 2
+      end
+    elsif arg == "--layout" and i + 1 < argv.len
+      i += 1
+      l = str.to_lower(argv[i])
+      if l == "force"
+        cfg.initial_layout = gui.layout_force
+      elsif l == "mds"
+        cfg.initial_layout = gui.layout_mds
+      elsif l == "radial"
+        cfg.initial_layout = gui.layout_radial
+      else
+        process.eputs("hlbench-gui: invalid layout '#{argv[i]}' (expected force, mds, or radial)")
+        return 2
+      end
+    elsif arg == "--tab" and i + 1 < argv.len
+      i += 1
+      t_opt = str.parse_i64(argv[i])
+      if t_opt != nil and t_opt >= 0 and t_opt <= 2
+        cfg.initial_tab = t_opt.to_i32
+      end
+    elsif arg == "--headless"
+      cfg.headless = true
+      if i + 1 < argv.len and argv[i + 1].len > 0 and argv[i + 1][0] != '-'
+        i += 1
+        cfg.headless_out = argv[i]
+      end
+    elsif str.starts_with(arg, "--headless=")
+      cfg.headless = true
+      v = arg.slice(11, arg.len).to_string
+      if v.len > 0
+        cfg.headless_out = v
+      end
+    elsif arg == "--max-frames" and i + 1 < argv.len
+      i += 1
+      n_opt = str.parse_i64(str.trim(argv[i]))
+      if n_opt == nil or n_opt <= 0
+        process.eputs("hlbench-gui: invalid '--max-frames' value '#{argv[i]}'")
+        return 2
+      end
+      cfg.max_frames = n_opt.to_i32
+    elsif arg == "--backend" and i + 1 < argv.len
+      i += 1
+      bname = argv[i]
+      if bname != "auto" and bname != "wayland" and bname != "wl" and bname != "x11" and bname != "xwayland" and bname != "xorg"
+        process.eputs("hlbench-gui: invalid backend '#{bname}' (expected auto, wayland, or x11)")
+        return 2
+      end
+      cfg.backend = parse_backend_name(bname)
+    else
+      process.eputs("hlbench-gui: unknown argument '#{arg}'")
+      print_gui_usage()
+      return 2
+    end
+    i += 1
+  end
+
+  gui.run_gui(cfg)
+end

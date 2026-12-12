@@ -1,0 +1,1784 @@
+# Native 2D H desktop GUI for hbench Levenshtein distance visualization.
+# Built on hlgui, hlgraphics, and hlwin (Wayland / X11 / headless PPM).
+
+import "hlgraphics/color"
+import "hlgraphics/font"
+import "hlgraphics/canvas"
+import "hlwin/events"
+import "hlwin/window"
+import "hlgui/ui"
+import "std/math" as math
+import "std/str" as str
+import "levenshtein" as lev
+
+const gui_win_w: I32 = 1280
+const gui_win_h: I32 = 820
+
+const layout_force: I32 = 0
+const layout_mds: I32 = 1
+const layout_radial: I32 = 2
+
+const edges_all: I32 = 0
+const edges_mst: I32 = 1
+const edges_top2: I32 = 2
+const edges_thresh: I32 = 3
+
+const disp_dist: I32 = 0
+const disp_sim: I32 = 1
+const disp_edits: I32 = 2
+
+extern "C" def gui_calloc(nmemb: Usize, size: Usize) -> Ptr[U8]? = "calloc"
+extern "C" def gui_free(ptr: Ptr[U8]?) -> Void = "free"
+
+class GuiConfig
+  root_dir: String
+  headless: Bool
+  headless_out: String
+  max_frames: I32
+  backend: DisplayBackend
+  dark_mode: Bool
+  initial_metric: I32
+  initial_layout: I32
+  initial_tab: I32
+
+  def initialize()
+    @root_dir = ""
+    @headless = false
+    @headless_out = "/tmp/hlbench_gui.ppm"
+    @max_frames = 0
+    @backend = DisplayBackend.auto
+    @dark_mode = true
+    @initial_metric = lev.metric_token
+    @initial_layout = layout_force
+    @initial_tab = 0
+  end
+end
+
+class GuiState
+  ds: lev.LevDataset
+  view: lev.ScopeView
+  dark_mode: Bool
+  backend_label: String
+  metric: I32
+  scope_idx: I32
+  layout_mode: I32
+  edge_mode: I32
+  threshold: F32
+  display_mode: I32
+  show_labels: Bool
+  right_tab: I32
+  focus_idx: I32
+  pair_a: I32
+  pair_b: I32
+  hover_node: I32
+  hover_edge_a: I32
+  hover_edge_b: I32
+  drag_node: I32
+  drag_start_x: I32
+  drag_start_y: I32
+  drag_moved: Bool
+  bench_sort_dist: Bool
+  bench_scroll: I32
+  pair_scroll: I32
+  should_quit: Bool
+  anim_active: Bool
+  nx: StaticArray[F64, 8]
+  ny: StaticArray[F64, 8]
+  vx: StaticArray[F64, 8]
+  vy: StaticArray[F64, 8]
+  tx: StaticArray[F64, 8]
+  ty: StaticArray[F64, 8]
+  graph_w: I32
+  graph_h: I32
+  layout_initialized: Bool
+
+  def initialize(@ds: lev.LevDataset, cfg: GuiConfig)
+    @dark_mode = cfg.dark_mode
+    @backend_label = "Headless"
+    @metric = cfg.initial_metric
+    @scope_idx = 0
+    @layout_mode = cfg.initial_layout
+    @edge_mode = edges_all
+    @threshold = 0.55.to_f32
+    @display_mode = disp_dist
+    @show_labels = true
+    @right_tab = cfg.initial_tab
+    @focus_idx = 7
+    @pair_a = -1
+    @pair_b = -1
+    @hover_node = -1
+    @hover_edge_a = -1
+    @hover_edge_b = -1
+    @drag_node = -1
+    @drag_start_x = 0
+    @drag_start_y = 0
+    @drag_moved = false
+    @bench_sort_dist = true
+    @bench_scroll = 0
+    @pair_scroll = 0
+    @should_quit = false
+    @anim_active = true
+    @nx = StaticArray[F64, 8].zero()
+    @ny = StaticArray[F64, 8].zero()
+    @vx = StaticArray[F64, 8].zero()
+    @vy = StaticArray[F64, 8].zero()
+    @tx = StaticArray[F64, 8].zero()
+    @ty = StaticArray[F64, 8].zero()
+    @graph_w = 748
+    @graph_h = 560
+    @layout_initialized = false
+    @view = @ds.build_scope_view(@scope_idx, @metric)
+  end
+
+  def rebuild_view() -> Void
+    @view = @ds.build_scope_view(@scope_idx, @metric)
+    compute_layout_targets(self)
+    @anim_active = true
+  end
+
+  def has_pair() -> Bool
+    @pair_a >= 0 and @pair_b >= 0 and @pair_a != @pair_b
+  end
+
+  def set_pair(a: I32, b: I32) -> Void
+    if a == b
+      @pair_a = -1
+      @pair_b = -1
+      return
+    end
+    if a < b
+      @pair_a = a
+      @pair_b = b
+    else
+      @pair_a = b
+      @pair_b = a
+    end
+  end
+
+  def clear_pair() -> Void
+    @pair_a = -1
+    @pair_b = -1
+  end
+end
+
+def lang_short_code(idx: I32) -> String
+  if idx == 0
+    return "C"
+  elsif idx == 1
+    return "C3"
+  elsif idx == 2
+    return "Rs"
+  elsif idx == 3
+    return "D"
+  elsif idx == 4
+    return "V"
+  elsif idx == 5
+    return "Go"
+  elsif idx == 6
+    return "C#"
+  end
+  "H"
+end
+
+def fmt_value_short(st: GuiState, dist: F64, edits: F64) -> String
+  if st.display_mode == disp_sim
+    return lev.fmt_pct1(1.0 - dist)
+  elsif st.display_mode == disp_edits
+    if edits >= 1000.0
+      return "#{lev.fmt_f1(edits / 1000.0)}k"
+    end
+    return "#{(edits + 0.5).to_i64}"
+  end
+  lev.fmt_f3(dist)
+end
+
+def truncate_px(c: Ptr[Canvas], s: String, px: I32, bold: Bool, max_w: I32) -> String
+  if max_w <= 12
+    return ""
+  end
+  if canvas_measure_text_px(c, s, px, bold) <= max_w
+    return s
+  end
+  hi = s.len
+  while hi > 0
+    cand = s.slice(0, hi).to_string + "..."
+    if canvas_measure_text_px(c, cand, px, bold) <= max_w
+      return cand
+    end
+    hi -= 1
+  end
+  "..."
+end
+
+def compute_layout_targets(st: GuiState) -> Void
+  w = st.graph_w.to_f64
+  h = st.graph_h.to_f64
+  cx = w * 0.5
+  cy = h * 0.5
+  n = lev.num_langs
+
+  if st.layout_mode == layout_radial
+    cidx = st.focus_idx.to_usize
+    c_mx = st.view.mds.x[cidx]
+    c_my = st.view.mds.y[cidx]
+
+    other_idx = StaticArray[Usize, 7].zero()
+    other_ang = StaticArray[F64, 7].zero()
+    cnt: Usize = 0
+    i: Usize = 0
+    while i < n
+      if i != cidx
+        other_idx[cnt] = i
+        other_ang[cnt] = math.atan2_f64(st.view.mds.y[i] - c_my, st.view.mds.x[i] - c_mx)
+        cnt += 1
+      end
+      i += 1
+    end
+
+    # Sort peers by MDS angle so related languages cluster angularly
+    a: Usize = 0
+    while a < cnt
+      best = a
+      b = a + 1
+      while b < cnt
+        if other_ang[b] < other_ang[best]
+          best = b
+        end
+        b += 1
+      end
+      if best != a
+        ta = other_ang[a]
+        other_ang[a] = other_ang[best]
+        other_ang[best] = ta
+        ti = other_idx[a]
+        other_idx[a] = other_idx[best]
+        other_idx[best] = ti
+      end
+      a += 1
+    end
+
+    min_dim = w
+    if h < min_dim
+      min_dim = h
+    end
+    max_r = min_dim * 0.41
+    scale_d: F64 = 0.85
+
+    st.tx[cidx] = cx
+    st.ty[cidx] = cy
+    k: Usize = 0
+    while k < cnt
+      oid = other_idx[k]
+      d = st.view.mat[cidx * n + oid]
+      ang = -1.57079632679 + (k.to_f64 / cnt.to_f64) * 6.28318530718
+      r = (d / scale_d) * max_r
+      if r < 54.0
+        r = 54.0
+      elsif r > max_r
+        r = max_r
+      end
+      st.tx[oid] = cx + math.cos_f64(ang) * r
+      st.ty[oid] = cy + math.sin_f64(ang) * r
+      k += 1
+    end
+    return
+  end
+
+  # MDS target coordinates scaled to fit viewport
+  min_x: F64 = 1000000000.0
+  max_x: F64 = -1000000000.0
+  min_y: F64 = 1000000000.0
+  max_y: F64 = -1000000000.0
+  i: Usize = 0
+  while i < n
+    mx = st.view.mds.x[i]
+    my = st.view.mds.y[i]
+    if mx < min_x
+      min_x = mx
+    end
+    if mx > max_x
+      max_x = mx
+    end
+    if my < min_y
+      min_y = my
+    end
+    if my > max_y
+      max_y = my
+    end
+    i += 1
+  end
+
+  span_x = max_x - min_x
+  span_y = max_y - min_y
+  if span_x < 0.001
+    span_x = 0.001
+  end
+  if span_y < 0.001
+    span_y = 0.001
+  end
+  pad_x: F64 = 96.0
+  pad_y: F64 = 78.0
+  sx = (w - pad_x * 2.0) / span_x
+  sy = (h - pad_y * 2.0) / span_y
+  sc = sx
+  if sy < sc
+    sc = sy
+  end
+  mid_x = (min_x + max_x) * 0.5
+  mid_y = (min_y + max_y) * 0.5
+
+  i = 0
+  while i < n
+    st.tx[i] = cx + (st.view.mds.x[i] - mid_x) * sc
+    st.ty[i] = cy + (st.view.mds.y[i] - mid_y) * sc
+    i += 1
+  end
+end
+
+def snap_nodes_to_targets(st: GuiState) -> Void
+  i: Usize = 0
+  while i < lev.num_langs
+    st.nx[i] = st.tx[i]
+    st.ny[i] = st.ty[i]
+    st.vx[i] = 0.0
+    st.vy[i] = 0.0
+    i += 1
+  end
+end
+
+def step_graph_physics(st: GuiState) -> Void
+  n = lev.num_langs
+  w = st.graph_w.to_f64
+  h = st.graph_h.to_f64
+  cx = w * 0.5
+  cy = h * 0.5
+  max_move: F64 = 0.0
+
+  if st.layout_mode == layout_force
+    dist_scale: F64 = 460.0
+    k_spring: F64 = 0.022
+    k_repel: F64 = 3200.0
+    k_center: F64 = 0.005
+    damping: F64 = 0.80
+
+    i: Usize = 0
+    while i < n
+      if st.drag_node == i.to_i32
+        i += 1
+        next
+      end
+      fx = (cx - st.nx[i]) * k_center
+      fy = (cy - st.ny[i]) * k_center
+      j: Usize = 0
+      while j < n
+        if j != i
+          dx = st.nx[j] - st.nx[i]
+          dy = st.ny[j] - st.ny[i]
+          d = (dx * dx + dy * dy).sqrt()
+          if d < 1.0
+            dx = 0.7
+            dy = 0.7
+            d = 1.0
+          end
+          target = st.view.mat[i * n + j] * dist_scale
+          if target < 88.0
+            target = 88.0
+          end
+          sf = (d - target) * k_spring
+          fx += (dx / d) * sf
+          fy += (dy / d) * sf
+          if d < 118.0
+            rep = k_repel / (d * d)
+            fx -= (dx / d) * rep
+            fy -= (dy / d) * rep
+          end
+        end
+        j += 1
+      end
+      nvx = (st.vx[i] + fx) * damping
+      nvy = (st.vy[i] + fy) * damping
+      st.vx[i] = nvx
+      st.vy[i] = nvy
+      nx = st.nx[i] + nvx
+      ny = st.ny[i] + nvy
+      if nx < 56.0
+        nx = 56.0
+      elsif nx > w - 56.0
+        nx = w - 56.0
+      end
+      if ny < 48.0
+        ny = 48.0
+      elsif ny > h - 62.0
+        ny = h - 62.0
+      end
+      spd = (nvx * nvx + nvy * nvy).sqrt()
+      if spd > max_move
+        max_move = spd
+      end
+      st.nx[i] = nx
+      st.ny[i] = ny
+      i += 1
+    end
+    st.anim_active = (max_move > 0.12) or (st.drag_node >= 0)
+  else
+    i: Usize = 0
+    while i < n
+      if st.drag_node == i.to_i32
+        i += 1
+        next
+      end
+      dx = st.tx[i] - st.nx[i]
+      dy = st.ty[i] - st.ny[i]
+      dist = (dx * dx + dy * dy).sqrt()
+      if dist > max_move
+        max_move = dist
+      end
+      st.nx[i] = st.nx[i] + dx * 0.22
+      st.ny[i] = st.ny[i] + dy * 0.22
+      st.vx[i] = 0.0
+      st.vy[i] = 0.0
+      i += 1
+    end
+    st.anim_active = (max_move > 0.35) or (st.drag_node >= 0)
+  end
+end
+
+def edge_is_visible(st: GuiState, i: Usize, j: Usize) -> Bool
+  n = lev.num_langs
+  if st.has_pair() and ((i.to_i32 == st.pair_a and j.to_i32 == st.pair_b) or (j.to_i32 == st.pair_a and i.to_i32 == st.pair_b))
+    return true
+  end
+  if st.layout_mode == layout_radial
+    return i.to_i32 == st.focus_idx or j.to_i32 == st.focus_idx
+  end
+  if st.edge_mode == edges_mst
+    return st.view.mst.edge_mask[i * n + j]
+  elsif st.edge_mode == edges_top2
+    return st.view.top2[i * n + j]
+  elsif st.edge_mode == edges_thresh
+    return st.view.mat[i * n + j] <= st.threshold.to_f64 + 0.0001
+  end
+  true
+end
+
+def point_to_segment_dist(px: F64, py: F64, x1: F64, y1: F64, x2: F64, y2: F64) -> F64
+  dx = x2 - x1
+  dy = y2 - y1
+  len2 = dx * dx + dy * dy
+  if len2 < 1.0
+    return ((px - x1) * (px - x1) + (py - y1) * (py - y1)).sqrt()
+  end
+  t = ((px - x1) * dx + (py - y1) * dy) / len2
+  if t < 0.0
+    t = 0.0
+  elsif t > 1.0
+    t = 1.0
+  end
+  qx = x1 + t * dx
+  qy = y1 + t * dy
+  ((px - qx) * (px - qx) + (py - qy) * (py - qy)).sqrt()
+end
+
+def draw_circle_outline_dashed(c: Ptr[Canvas], cx: F64, cy: F64, r: F64, col: Color, segments: I32) -> Void
+  i: I32 = 0
+  step = 6.28318530718 / segments.to_f64
+  while i < segments
+    if (i & 1) == 0
+      a0 = i.to_f64 * step
+      a1 = (i.to_f64 + 0.65) * step
+      x0 = (cx + math.cos_f64(a0) * r + 0.5).to_i32
+      y0 = (cy + math.sin_f64(a0) * r + 0.5).to_i32
+      x1 = (cx + math.cos_f64(a1) * r + 0.5).to_i32
+      y1 = (cy + math.sin_f64(a1) * r + 0.5).to_i32
+      canvas_draw_line_aa(c, x0, y0, x1, y1, 1.1.to_f32, col)
+    end
+    i += 1
+  end
+end
+
+def seg_btn(u: Ui, label_text: String, active: Bool) -> Bool
+  tw = canvas_measure_text_px(&u.canvas, label_text, 12, active)
+  bw = tw + 18
+  if bw < 38
+    bw = 38
+  end
+  r = u.allocate(bw, 26)
+  hov = u.is_hovered(r)
+  if hov
+    u.cursor_hint = CursorShape.pointer
+  end
+  if active
+    canvas_fill_rounded_gradient(&u.canvas, r, 6, u.theme.accent, u.theme.accent_end, true, 0, u.theme.accent, rgba(255, 255, 255, 55))
+  elsif hov
+    canvas_fill_rounded_rect(&u.canvas, r, 6, u.theme.surface_hover, 1, u.theme.accent)
+  else
+    canvas_fill_rounded_rect(&u.canvas, r, 6, u.theme.surface, 1, u.theme.panel_border)
+  end
+  th = canvas_text_height_px(&u.canvas, 12, active)
+  tcol = u.theme.text
+  if active
+    tcol = u.theme.accent_text
+  end
+  canvas_draw_text_px(&u.canvas, r.x + (r.w - tw) / 2, r.y + (r.h - th) / 2 + 1, label_text, 12, active, tcol)
+  hov and u.input.mouse_released
+end
+
+def heatmap_cell_color(dist: F64, min_d: F64, max_d: F64, dark: Bool) -> Color
+  span = max_d - min_d
+  if span < 0.05
+    span = 0.05
+  end
+  t = (dist - min_d) / span
+  if t < 0.0
+    t = 0.0
+  elsif t > 1.0
+    t = 1.0
+  end
+  # Cyan/blue for closest, rose/crimson for farthest
+  r = (24.0 + t * 204.0).to_u8
+  g = (168.0 - t * 124.0).to_u8
+  b = (228.0 - t * 144.0).to_u8
+  if dark
+    a = (56.0 + (1.0 - t) * 72.0 + t * 38.0).to_u8
+    return rgba(r, g, b, a)
+  end
+  a2 = (60.0 + (1.0 - t) * 65.0 + t * 32.0).to_u8
+  rgba(r, g, b, a2)
+end
+
+def render_graph_canvas(u: Ui, st: GuiState, box: Rect) -> Void
+  n = lev.num_langs
+  if st.graph_w != box.w or st.graph_h != box.h or !st.layout_initialized
+    st.graph_w = box.w
+    st.graph_h = box.h
+    compute_layout_targets(st)
+    if !st.layout_initialized
+      snap_nodes_to_targets(st)
+      # Pre-settle force layout slightly for clean initial frame
+      if st.layout_mode == layout_force
+        k: I32 = 0
+        while k < 45
+          step_graph_physics(st)
+          k += 1
+        end
+      end
+      st.layout_initialized = true
+    end
+  end
+
+  step_graph_physics(st)
+
+  # Background & subtle dot grid
+  bg_col = color_from_hex(0x0B0F17)
+  dot_col = rgba(148, 163, 184, 34)
+  ring_col = rgba(148, 163, 184, 65)
+  pill_bg = rgba(15, 21, 33, 232)
+  if !st.dark_mode
+    bg_col = color_from_hex(0xF8FAFC)
+    dot_col = rgba(15, 23, 42, 32)
+    ring_col = rgba(15, 23, 42, 52)
+    pill_bg = rgba(255, 255, 255, 238)
+  end
+
+  canvas_fill_rounded_rect(&u.canvas, box, 10, bg_col, 1, u.theme.panel_border)
+  canvas_push_clip(&u.canvas, Rect.new(box.x + 1, box.y + 1, box.w - 2, box.h - 2))
+
+  gy = box.y + 18
+  while gy < box.y + box.h - 10
+    gx = box.x + 18
+    while gx < box.x + box.w - 10
+      canvas_fill_rect(&u.canvas, Rect.new(gx, gy, 2, 2), dot_col)
+      gx += 26
+    end
+    gy += 26
+  end
+
+  # Mouse interaction in graph viewport
+  mx = u.input.mouse_x
+  my = u.input.mouse_y
+  in_box = rect_contains(box, mx, my) and !u.is_blocked_by_overlay()
+  lx = (mx - box.x).to_f64
+  ly = (my - box.y).to_f64
+
+  # Detect hovered node
+  hov_node: I32 = -1
+  if in_box
+    best_nd: F64 = 29.0
+    i: Usize = 0
+    while i < n
+      dx = lx - st.nx[i]
+      dy = ly - st.ny[i]
+      d = (dx * dx + dy * dy).sqrt()
+      if d < best_nd
+        best_nd = d
+        hov_node = i.to_i32
+      end
+      i += 1
+    end
+  end
+  st.hover_node = hov_node
+
+  # Detect hovered edge (only if not hovering a node)
+  hov_ea: I32 = -1
+  hov_eb: I32 = -1
+  if in_box and hov_node < 0 and st.drag_node < 0
+    best_ed: F64 = 11.0
+    i: Usize = 0
+    while i < n
+      j = i + 1
+      while j < n
+        if edge_is_visible(st, i, j)
+          ed = point_to_segment_dist(lx, ly, st.nx[i], st.ny[i], st.nx[j], st.ny[j])
+          if ed < best_ed
+            best_ed = ed
+            hov_ea = i.to_i32
+            hov_eb = j.to_i32
+          end
+        end
+        j += 1
+      end
+      i += 1
+    end
+  end
+  if hov_ea >= 0
+    st.hover_edge_a = hov_ea
+    st.hover_edge_b = hov_eb
+  elsif in_box
+    st.hover_edge_a = -1
+    st.hover_edge_b = -1
+  end
+
+  if hov_node >= 0 or hov_ea >= 0 or st.drag_node >= 0
+    u.cursor_hint = CursorShape.pointer
+  end
+
+  # Handle pointer press / drag / click
+  if in_box and u.input.mouse_pressed
+    if hov_node >= 0
+      st.drag_node = hov_node
+      st.drag_start_x = mx
+      st.drag_start_y = my
+      st.drag_moved = false
+      st.anim_active = true
+    elsif hov_ea >= 0
+      st.set_pair(hov_ea, hov_eb)
+      st.right_tab = 0
+      st.pair_scroll = 0
+    elsif st.has_pair()
+      st.clear_pair()
+    end
+  end
+
+  if st.drag_node >= 0 and u.input.mouse_down
+    ddx = (mx - st.drag_start_x).to_f64
+    ddy = (my - st.drag_start_y).to_f64
+    if (ddx * ddx + ddy * ddy).sqrt() > 4.0
+      st.drag_moved = true
+    end
+    di = st.drag_node.to_usize
+    clamped_x = lx
+    clamped_y = ly
+    if clamped_x < 40.0
+      clamped_x = 40.0
+    elsif clamped_x > box.w.to_f64 - 40.0
+      clamped_x = box.w.to_f64 - 40.0
+    end
+    if clamped_y < 36.0
+      clamped_y = 36.0
+    elsif clamped_y > box.h.to_f64 - 50.0
+      clamped_y = box.h.to_f64 - 50.0
+    end
+    st.nx[di] = clamped_x
+    st.ny[di] = clamped_y
+    st.tx[di] = clamped_x
+    st.ty[di] = clamped_y
+    st.vx[di] = 0.0
+    st.vy[di] = 0.0
+    st.anim_active = true
+  end
+
+  if st.drag_node >= 0 and (u.input.mouse_released or !u.input.mouse_down)
+    clicked_idx = st.drag_node
+    was_drag = st.drag_moved
+    st.drag_node = -1
+    if !was_drag
+      st.focus_idx = clicked_idx
+      st.clear_pair()
+      if st.layout_mode == layout_radial
+        compute_layout_targets(st)
+      end
+      st.anim_active = true
+    end
+  end
+
+  # Radial guide rings
+  if st.layout_mode == layout_radial
+    cx = box.x.to_f64 + box.w.to_f64 * 0.5
+    cy = box.y.to_f64 + box.h.to_f64 * 0.5
+    min_dim = box.w.to_f64
+    if box.h.to_f64 < min_dim
+      min_dim = box.h.to_f64
+    end
+    max_r = min_dim * 0.41
+    ri: I32 = 1
+    while ri <= 4
+      d_ring = ri.to_f64 * 0.2
+      r_px = (d_ring / 0.85) * max_r
+      draw_circle_outline_dashed(&u.canvas, cx, cy, r_px, ring_col, 48)
+      rlbl = lev.fmt_f1(d_ring)
+      if st.display_mode == disp_sim
+        rlbl = "#{(100.0 - d_ring * 100.0 + 0.5).to_i32}%"
+      end
+      rw = canvas_measure_text_px(&u.canvas, rlbl, 11, false)
+      canvas_draw_text_px(&u.canvas, (cx - rw.to_f64 * 0.5).to_i32, (cy - r_px - 14.0).to_i32, rlbl, 11, false, u.theme.text_muted)
+      ri += 1
+    end
+  end
+
+  # Determine active pair highlight (hover or selected)
+  act_a = st.hover_edge_a
+  act_b = st.hover_edge_b
+  if act_a < 0 and st.has_pair()
+    act_a = st.pair_a
+    act_b = st.pair_b
+  end
+  has_act = (act_a >= 0 and act_b >= 0)
+
+  span = st.view.max_dist - st.view.min_dist
+  if span < 0.05
+    span = 0.05
+  end
+
+  # Draw edges
+  i: Usize = 0
+  while i < n
+    j = i + 1
+    while j < n
+      if !edge_is_visible(st, i, j)
+        j += 1
+        next
+      end
+      d = st.view.mat[i * n + j]
+      is_mst = st.view.mst.edge_mask[i * n + j]
+      is_act = has_act and ((i.to_i32 == act_a and j.to_i32 == act_b) or (j.to_i32 == act_a and i.to_i32 == act_b))
+      is_focus = !st.has_pair() and (i.to_i32 == st.focus_idx or j.to_i32 == st.focus_idx)
+
+      closeness = 1.0 - (d - st.view.min_dist) / span
+      if closeness < 0.0
+        closeness = 0.0
+      elsif closeness > 1.0
+        closeness = 1.0
+      end
+
+      thick = (1.3 + closeness * 3.2).to_f32
+      alpha_f = 0.22 + closeness * 0.58
+      col = color_from_hex(0x94A3B8)
+      if closeness > 0.55
+        col = color_from_hex(0x38BDF8)
+      end
+      if is_mst and st.layout_mode != layout_radial
+        col = color_from_hex(0xF43F5E)
+        if alpha_f < 0.78
+          alpha_f = 0.78
+        end
+        if thick < 2.5.to_f32
+          thick = 2.5.to_f32
+        end
+      end
+
+      if has_act
+        if is_act
+          col = color_from_hex(0xFB7185)
+          alpha_f = 1.0
+          if thick < 4.2.to_f32
+            thick = 4.2.to_f32
+          end
+        else
+          alpha_f = alpha_f * 0.24
+        end
+      elsif st.layout_mode != layout_radial and st.edge_mode == edges_all
+        if is_focus
+          if alpha_f < 0.52
+            alpha_f = 0.52
+          end
+        else
+          alpha_f = alpha_f * 0.44
+        end
+      end
+
+      x1 = box.x + (st.nx[i] + 0.5).to_i32
+      y1 = box.y + (st.ny[i] + 0.5).to_i32
+      x2 = box.x + (st.nx[j] + 0.5).to_i32
+      y2 = box.y + (st.ny[j] + 0.5).to_i32
+      a_u8 = (alpha_f * 255.0).to_u8
+      canvas_draw_line_aa(&u.canvas, x1, y1, x2, y2, thick, color_with_alpha(col, a_u8))
+      j += 1
+    end
+    i += 1
+  end
+
+  # Draw edge label pills
+  i = 0
+  while i < n
+    j = i + 1
+    while j < n
+      if !edge_is_visible(st, i, j)
+        j += 1
+        next
+      end
+      is_act = has_act and ((i.to_i32 == act_a and j.to_i32 == act_b) or (j.to_i32 == act_a and i.to_i32 == act_b))
+      is_focus = !st.has_pair() and (i.to_i32 == st.focus_idx or j.to_i32 == st.focus_idx)
+      show_pill = is_act or (st.show_labels and (st.layout_mode == layout_radial or st.edge_mode != edges_all or is_focus))
+      if show_pill
+        d = st.view.mat[i * n + j]
+        ed = st.view.edits[i * n + j]
+        txt = fmt_value_short(st, d, ed)
+        tw = canvas_measure_text_px(&u.canvas, txt, 11, is_act)
+        th = canvas_text_height_px(&u.canvas, 11, is_act)
+        pw = tw + 12
+        ph: I32 = 18
+        mx_e = box.x + ((st.nx[i] + st.nx[j]) * 0.5).to_i32
+        my_e = box.y + ((st.ny[i] + st.ny[j]) * 0.5).to_i32
+        pr = Rect.new(mx_e - pw / 2, my_e - ph / 2, pw, ph)
+        bdr = u.theme.panel_border
+        tcol = u.theme.text_muted
+        if is_act
+          bdr = color_from_hex(0xFB7185)
+          tcol = u.theme.text
+        end
+        canvas_fill_rounded_rect(&u.canvas, pr, 5, pill_bg, 1, bdr)
+        canvas_draw_text_px(&u.canvas, pr.x + (pr.w - tw) / 2, pr.y + (pr.h - th) / 2 + 1, txt, 11, is_act, tcol)
+      end
+      j += 1
+    end
+    i += 1
+  end
+
+  # Draw language nodes
+  i = 0
+  while i < n
+    lang = st.ds.langs[i]
+    lcol = color_from_hex(lang.hex_color)
+    px = box.x + (st.nx[i] + 0.5).to_i32
+    py = box.y + (st.ny[i] + 0.5).to_i32
+    is_foc = !st.has_pair() and st.focus_idx == i.to_i32
+    in_pair = st.has_pair() and (st.pair_a == i.to_i32 or st.pair_b == i.to_i32)
+    is_hov = (st.hover_node == i.to_i32)
+
+    rad: I32 = 21
+    if is_foc or in_pair or is_hov
+      rad = 25
+      canvas_fill_circle(&u.canvas, px, py, rad + 7, color_with_alpha(lcol, 62))
+    end
+    canvas_fill_circle(&u.canvas, px, py, rad + 2, bg_col)
+    canvas_fill_circle(&u.canvas, px, py, rad, lcol)
+
+    code = lang_short_code(i.to_i32)
+    cw = canvas_measure_text_px(&u.canvas, code, 14, true)
+    ch = canvas_text_height_px(&u.canvas, 14, true)
+    canvas_draw_text_px(&u.canvas, px - cw / 2, py - ch / 2 + 1, code, 14, true, rgb(255, 255, 255))
+
+    lbl = lang.label
+    lw = canvas_measure_text_px(&u.canvas, lbl, 12, is_foc or in_pair)
+    canvas_draw_text_px(&u.canvas, px - lw / 2, py + rad + 5, lbl, 12, is_foc or in_pair, u.theme.text)
+
+    loc_v = st.view.lang_loc[i]
+    sub = "#{loc_v} LOC"
+    if !st.view.is_single and st.view.bench_count > 0
+      avg_loc = (loc_v.to_f64 / st.view.bench_count.to_f64 + 0.5).to_i32
+      sub = "#{avg_loc} avg LOC"
+    end
+    sw = canvas_measure_text_px(&u.canvas, sub, 10, false)
+    canvas_draw_text_px(&u.canvas, px - sw / 2, py + rad + 20, sub, 10, false, u.theme.text_muted)
+    i += 1
+  end
+
+  # Floating hover tooltip inside graph viewport
+  if in_box and (st.hover_node >= 0 or st.hover_edge_a >= 0) and st.drag_node < 0
+    tt_w: I32 = 228
+    tt_h: I32 = 76
+    tt_x = mx + 14
+    tt_y = my + 14
+    if tt_x + tt_w > box.x + box.w - 8
+      tt_x = mx - tt_w - 14
+    end
+    if tt_y + tt_h > box.y + box.h - 8
+      tt_y = my - tt_h - 14
+    end
+    tt_r = Rect.new(tt_x, tt_y, tt_w, tt_h)
+    canvas_fill_rounded_rect(&u.canvas, tt_r, 8, pill_bg, 1, u.theme.panel_border)
+
+    if st.hover_node >= 0
+      hi = st.hover_node.to_usize
+      hl = st.ds.langs[hi]
+      # Closest neighbor
+      best_j: Usize = 0
+      best_d: F64 = 1000000000.0
+      j: Usize = 0
+      while j < n
+        if j != hi and st.view.mat[hi * n + j] < best_d
+          best_d = st.view.mat[hi * n + j]
+          best_j = j
+        end
+        j += 1
+      end
+      canvas_fill_circle(&u.canvas, tt_x + 14, tt_y + 17, 5, color_from_hex(hl.hex_color))
+      canvas_draw_text_px(&u.canvas, tt_x + 25, tt_y + 10, hl.label, 13, true, u.theme.text)
+      canvas_draw_text_px(&u.canvas, tt_x + 12, tt_y + 32, "Closest: #{st.ds.langs[best_j].name} (#{lev.fmt_f3(best_d)})", 12, false, u.theme.text_muted)
+      canvas_draw_text_px(&u.canvas, tt_x + 12, tt_y + 50, "LOC: #{st.view.lang_loc[hi]}  Tokens: #{st.view.lang_tokens[hi]}", 12, false, u.theme.text_muted)
+    else
+      ea = st.hover_edge_a.to_usize
+      eb = st.hover_edge_b.to_usize
+      ed_d = st.view.mat[ea * n + eb]
+      ed_e = st.view.edits[ea * n + eb]
+      canvas_draw_text_px(&u.canvas, tt_x + 12, tt_y + 10, "#{st.ds.langs[ea].name} <-> #{st.ds.langs[eb].name}", 13, true, u.theme.text)
+      canvas_draw_text_px(&u.canvas, tt_x + 12, tt_y + 32, "Dist: #{lev.fmt_f3(ed_d)}  (#{lev.fmt_pct1(1.0 - ed_d)} sim)", 12, false, u.theme.text_muted)
+      ed_lbl = "Mean edits"
+      if st.view.is_single
+        ed_lbl = "Edits"
+      end
+      canvas_draw_text_px(&u.canvas, tt_x + 12, tt_y + 50, "#{ed_lbl}: #{(ed_e + 0.5).to_i64}", 12, false, u.theme.text_muted)
+    end
+  end
+
+  canvas_pop_clip(&u.canvas)
+end
+
+def draw_kpi_card(u: Ui, r: Rect, title: String, value: String, sub: String, clickable: Bool) -> Bool
+  hov = clickable and u.is_hovered(r)
+  if hov
+    u.cursor_hint = CursorShape.pointer
+  end
+  bg = u.theme.surface
+  bdr = u.theme.panel_border
+  if hov
+    bg = u.theme.surface_hover
+    bdr = u.theme.accent
+  end
+  canvas_fill_rounded_rect(&u.canvas, r, 8, bg, 1, bdr)
+  canvas_draw_text_px(&u.canvas, r.x + 10, r.y + 6, title, 10, false, u.theme.text_muted)
+  canvas_draw_text_px(&u.canvas, r.x + 10, r.y + 20, truncate_px(&u.canvas, value, 13, true, r.w - 20), 13, true, u.theme.text)
+  canvas_draw_text_px(&u.canvas, r.x + 10, r.y + 37, truncate_px(&u.canvas, sub, 11, false, r.w - 20), 11, false, u.theme.text_muted)
+  hov and u.input.mouse_released
+end
+
+def render_inspector_tab(u: Ui, st: GuiState) -> Void
+  n = lev.num_langs
+
+  # 2x2 KPI cards
+  u.hstack(54, 8) do |row1|
+    cw = (row1.available_width() - 8) / 2
+    r1 = row1.allocate(cw, 54)
+    ca = st.ds.langs[st.view.closest_a.to_usize].name
+    cb = st.ds.langs[st.view.closest_b.to_usize].name
+    if draw_kpi_card(row1, r1, "CLOSEST PAIR", "#{ca} <-> #{cb}", "#{lev.fmt_f3(st.view.min_dist)} (#{lev.fmt_pct1(1.0 - st.view.min_dist)})", true)
+      st.set_pair(st.view.closest_a, st.view.closest_b)
+      st.pair_scroll = 0
+    end
+
+    r2 = row1.allocate(cw, 54)
+    fa = st.ds.langs[st.view.farthest_a.to_usize].name
+    fb = st.ds.langs[st.view.farthest_b.to_usize].name
+    if draw_kpi_card(row1, r2, "FARTHEST PAIR", "#{fa} <-> #{fb}", "#{lev.fmt_f3(st.view.max_dist)} (#{lev.fmt_pct1(1.0 - st.view.max_dist)})", true)
+      st.set_pair(st.view.farthest_a, st.view.farthest_b)
+      st.pair_scroll = 0
+    end
+  end
+
+  u.hstack(54, 8) do |row2|
+    cw = (row2.available_width() - 8) / 2
+    r3 = row2.allocate(cw, 54)
+    _ = draw_kpi_card(row2, r3, "MEAN DISTANCE", lev.fmt_f3(st.view.mean_dist), "#{lev.fmt_pct1(1.0 - st.view.mean_dist)} mean sim (28 pairs)", false)
+
+    fi = st.focus_idx.to_usize
+    best_j: Usize = 0
+    best_d: F64 = 1000000000.0
+    j: Usize = 0
+    while j < n
+      if j != fi and st.view.mat[fi * n + j] < best_d
+        best_d = st.view.mat[fi * n + j]
+        best_j = j
+      end
+      j += 1
+    end
+    r4 = row2.allocate(cw, 54)
+    if draw_kpi_card(row2, r4, "CLOSEST TO #{st.ds.langs[fi].name}", "#{st.ds.langs[best_j].name} (#{lev.fmt_f3(best_d)})", "#{lev.fmt_pct1(1.0 - best_d)} similar", true)
+      st.set_pair(st.focus_idx, best_j.to_i32)
+      st.pair_scroll = 0
+    end
+  end
+
+  u.separator()
+
+  if st.has_pair()
+    ia = st.pair_a.to_usize
+    ib = st.pair_b.to_usize
+    la = st.ds.langs[ia]
+    lb = st.ds.langs[ib]
+    dist = st.view.mat[ia * n + ib]
+    ed = st.view.edits[ia * n + ib]
+
+    u.hstack(28, 6) do |ph|
+      hdr_r = ph.allocate(ph.available_width() - 140, 28)
+      canvas_fill_circle(&ph.canvas, hdr_r.x + 8, hdr_r.y + 14, 5, color_from_hex(la.hex_color))
+      canvas_draw_text_px(&ph.canvas, hdr_r.x + 18, hdr_r.y + 6, "#{la.name} <-> #{lb.name}", 15, true, ph.theme.text)
+      sort_lbl = "Sort: Dist"
+      if !st.bench_sort_dist
+        sort_lbl = "Sort: Name"
+      end
+      if ph.compact_button(sort_lbl)
+        st.bench_sort_dist = !st.bench_sort_dist
+      end
+      if ph.compact_button("Back")
+        st.clear_pair()
+      end
+    end
+
+    # Pair summary stats
+    sr = u.allocate(0, 44)
+    canvas_fill_rounded_rect(&u.canvas, sr, 8, u.theme.input_bg, 1, u.theme.panel_border)
+    c1 = "Dist: #{lev.fmt_f3(dist)}"
+    c2 = "Sim: #{lev.fmt_pct1(1.0 - dist)}"
+    c3 = "Edits: #{(ed + 0.5).to_i64}"
+    canvas_draw_text_px(&u.canvas, sr.x + 10, sr.y + 7, "#{c1}   #{c2}   #{c3}", 12, true, u.theme.text)
+    canvas_draw_text_px(&u.canvas, sr.x + 10, sr.y + 24, "#{la.name}: #{st.view.lang_loc[ia]} LOC / #{st.view.lang_tokens[ia]} tok   |   #{lb.name}: #{st.view.lang_loc[ib]} LOC / #{st.view.lang_tokens[ib]} tok", 11, false, u.theme.text_muted)
+
+    # Per-benchmark breakdown list (sortable & clickable)
+    bcount = st.ds.benchmarks.len
+    b_idx = Array[Usize].new()
+    bi: Usize = 0
+    while bi < bcount
+      b_idx.push(bi)
+      bi += 1
+    end
+    if st.bench_sort_dist
+      a: Usize = 0
+      while a < b_idx.len
+        best = a
+        b = a + 1
+        while b < b_idx.len
+          da = st.ds.benchmarks[b_idx[b]].norm_at(st.metric, ia, ib)
+          db = st.ds.benchmarks[b_idx[best]].norm_at(st.metric, ia, ib)
+          if da < db
+            best = b
+          end
+          b += 1
+        end
+        if best != a
+          tmp = b_idx[a]
+          b_idx[a] = b_idx[best]
+          b_idx[best] = tmp
+        end
+        a += 1
+      end
+    end
+
+    rem_h = u.current_layout().bounds.y + u.current_layout().bounds.h - u.current_layout().cursor_y
+    if rem_h < 120
+      rem_h = 120
+    end
+    list_box = u.allocate(0, rem_h)
+    canvas_fill_rounded_rect(&u.canvas, list_box, 8, u.theme.input_bg, 1, u.theme.panel_border)
+
+    row_h: I32 = 24
+    vis_rows = (list_box.h - 10) / row_h
+    if vis_rows < 1
+      vis_rows = 1
+    end
+    max_sc = b_idx.len.to_i32 - vis_rows
+    if max_sc < 0
+      max_sc = 0
+    end
+    if rect_contains(list_box, u.input.mouse_x, u.input.mouse_y) and u.input.scroll_y != 0
+      st.pair_scroll = st.pair_scroll - u.input.scroll_y * 2
+    end
+    if st.pair_scroll < 0
+      st.pair_scroll = 0
+    elsif st.pair_scroll > max_sc
+      st.pair_scroll = max_sc
+    end
+
+    canvas_push_clip(&u.canvas, Rect.new(list_box.x + 4, list_box.y + 4, list_box.w - 8, list_box.h - 8))
+    ry = list_box.y + 6
+    ri: I32 = st.pair_scroll
+    while ri < b_idx.len.to_i32 and ry + row_h <= list_box.y + list_box.h - 4
+      bm = st.ds.benchmarks[b_idx[ri.to_usize]]
+      bd = bm.norm_at(st.metric, ia, ib)
+      be = bm.edits_at(st.metric, ia, ib).to_f64
+      rr = Rect.new(list_box.x + 6, ry, list_box.w - 12, row_h - 2)
+      hov = u.is_hovered(rr)
+      is_cur = (st.scope_idx == 3 + b_idx[ri.to_usize].to_i32)
+      if hov
+        u.cursor_hint = CursorShape.pointer
+      end
+      if is_cur
+        canvas_fill_rounded_rect(&u.canvas, rr, 5, color_with_alpha(u.theme.accent, 42), 1, u.theme.accent)
+      elsif hov
+        canvas_fill_rounded_rect(&u.canvas, rr, 5, u.theme.surface_hover, 0, u.theme.surface_hover)
+      end
+
+      canvas_draw_text_px(&u.canvas, rr.x + 6, rr.y + 4, truncate_px(&u.canvas, bm.id, 11, is_cur, 128), 11, is_cur, u.theme.text)
+      bar_x = rr.x + 138
+      bar_w = rr.w - 204
+      if bar_w > 24
+        canvas_fill_rounded_rect(&u.canvas, Rect.new(bar_x, rr.y + 7, bar_w, 8), 4, u.theme.surface, 0, u.theme.surface)
+        fw = (bar_w.to_f64 * bd + 0.5).to_i32
+        if fw > bar_w
+          fw = bar_w
+        end
+        if fw > 2
+          canvas_fill_rounded_rect(&u.canvas, Rect.new(bar_x, rr.y + 7, fw, 8), 4, color_from_hex(la.hex_color), 0, color_from_hex(la.hex_color))
+        end
+      end
+      val_s = fmt_value_short(st, bd, be)
+      vw = canvas_measure_text_px(&u.canvas, val_s, 11, true)
+      canvas_draw_text_px(&u.canvas, rr.x + rr.w - vw - 6, rr.y + 4, val_s, 11, true, u.theme.text)
+
+      if hov and u.input.mouse_released
+        target_sc = 3 + b_idx[ri.to_usize].to_i32
+        if st.scope_idx == target_sc
+          st.scope_idx = 0
+        else
+          st.scope_idx = target_sc
+        end
+        st.rebuild_view()
+      end
+      ry += row_h
+      ri += 1
+    end
+    canvas_pop_clip(&u.canvas)
+    return
+  end
+
+  # Single-Language Focus Inspector
+  fi = st.focus_idx.to_usize
+  fl = st.ds.langs[fi]
+
+  # Quick language selector row (all 8 chips evenly fitted)
+  chip_row = u.allocate(0, 26)
+  chip_gap: I32 = 4
+  chip_w = (chip_row.w - chip_gap * 7) / 8
+  li: I32 = 0
+  while li < n.to_i32
+    cr = Rect.new(chip_row.x + li * (chip_w + chip_gap), chip_row.y, chip_w, 26)
+    code = lang_short_code(li)
+    is_cur = (st.focus_idx == li)
+    hov = u.is_hovered(cr)
+    if hov
+      u.cursor_hint = CursorShape.pointer
+    end
+    lcol = color_from_hex(st.ds.langs[li.to_usize].hex_color)
+    if is_cur
+      canvas_fill_rounded_rect(&u.canvas, cr, 6, lcol, 0, lcol)
+    elsif hov
+      canvas_fill_rounded_rect(&u.canvas, cr, 6, u.theme.surface_hover, 1, lcol)
+    else
+      canvas_fill_rounded_rect(&u.canvas, cr, 6, u.theme.surface, 1, u.theme.panel_border)
+    end
+    tw = canvas_measure_text_px(&u.canvas, code, 12, is_cur)
+    th = canvas_text_height_px(&u.canvas, 12, is_cur)
+    tc = u.theme.text
+    if is_cur
+      tc = rgb(255, 255, 255)
+    end
+    canvas_draw_text_px(&u.canvas, cr.x + (cr.w - tw) / 2, cr.y + (cr.h - th) / 2 + 1, code, 12, is_cur, tc)
+    if hov and u.input.mouse_released
+      st.focus_idx = li
+      if st.layout_mode == layout_radial
+        compute_layout_targets(st)
+        st.anim_active = true
+      end
+    end
+    li += 1
+  end
+
+  # Focused language corpus stats card
+  stat_r = u.allocate(0, 42)
+  canvas_fill_rounded_rect(&u.canvas, stat_r, 8, u.theme.input_bg, 1, u.theme.panel_border)
+  canvas_fill_circle(&u.canvas, stat_r.x + 14, stat_r.y + 14, 5, color_from_hex(fl.hex_color))
+  canvas_draw_text_px(&u.canvas, stat_r.x + 25, stat_r.y + 7, "#{fl.label}  |  #{fl.family}", 13, true, u.theme.text)
+  canvas_draw_text_px(&u.canvas, stat_r.x + 12, stat_r.y + 24, "LOC: #{st.view.lang_loc[fi]}   Tokens: #{st.view.lang_tokens[fi]}   Chars: #{st.view.lang_chars[fi]}", 11, false, u.theme.text_muted)
+
+  u.muted_label("Ranked neighbors from #{fl.name} (click row to compare):")
+
+  # Sort the 7 neighbors by distance ascending
+  peer_idx = StaticArray[Usize, 7].zero()
+  peer_d = StaticArray[F64, 7].zero()
+  pc: Usize = 0
+  j: Usize = 0
+  while j < n
+    if j != fi
+      peer_idx[pc] = j
+      peer_d[pc] = st.view.mat[fi * n + j]
+      pc += 1
+    end
+    j += 1
+  end
+
+  a: Usize = 0
+  while a < pc
+    best = a
+    b = a + 1
+    while b < pc
+      if peer_d[b] < peer_d[best]
+        best = b
+      end
+      b += 1
+    end
+    if best != a
+      td = peer_d[a]
+      peer_d[a] = peer_d[best]
+      peer_d[best] = td
+      ti = peer_idx[a]
+      peer_idx[a] = peer_idx[best]
+      peer_idx[best] = ti
+    end
+    a += 1
+  end
+
+  k: Usize = 0
+  while k < pc
+    pj = peer_idx[k]
+    pl = st.ds.langs[pj]
+    pd = peer_d[k]
+    pe = st.view.edits[fi * n + pj]
+    rr = u.allocate(0, 28)
+    hov = u.is_hovered(rr)
+    if hov
+      u.cursor_hint = CursorShape.pointer
+      st.hover_edge_a = st.focus_idx
+      st.hover_edge_b = pj.to_i32
+    end
+    rbg = u.theme.surface
+    rbdr = u.theme.panel_border
+    if hov
+      rbg = u.theme.surface_hover
+      rbdr = color_from_hex(pl.hex_color)
+    end
+    canvas_fill_rounded_rect(&u.canvas, rr, 6, rbg, 1, rbdr)
+    canvas_fill_circle(&u.canvas, rr.x + 13, rr.y + 14, 4, color_from_hex(pl.hex_color))
+    canvas_draw_text_px(&u.canvas, rr.x + 24, rr.y + 7, pl.name, 12, true, u.theme.text)
+
+    bx = rr.x + 74
+    bw = rr.w - 156
+    if bw > 30
+      canvas_fill_rounded_rect(&u.canvas, Rect.new(bx, rr.y + 10, bw, 8), 4, u.theme.input_bg, 0, u.theme.input_bg)
+      fw = (bw.to_f64 * pd + 0.5).to_i32
+      if fw > bw
+        fw = bw
+      end
+      if fw > 3
+        canvas_fill_rounded_rect(&u.canvas, Rect.new(bx, rr.y + 10, fw, 8), 4, color_from_hex(pl.hex_color), 0, color_from_hex(pl.hex_color))
+      end
+    end
+
+    val_s = fmt_value_short(st, pd, pe)
+    vw = canvas_measure_text_px(&u.canvas, val_s, 12, true)
+    canvas_draw_text_px(&u.canvas, rr.x + rr.w - vw - 10, rr.y + 7, val_s, 12, true, u.theme.text)
+
+    if hov and u.input.mouse_released
+      st.set_pair(st.focus_idx, pj.to_i32)
+      st.pair_scroll = 0
+    end
+    k += 1
+  end
+end
+
+def render_matrix_tab(u: Ui, st: GuiState) -> Void
+  n = lev.num_langs
+  u.muted_label("8x8 Pairwise Matrix - hover to highlight, click to inspect pair")
+
+  m_box = u.allocate(0, 260)
+  canvas_fill_rounded_rect(&u.canvas, m_box, 8, u.theme.input_bg, 1, u.theme.panel_border)
+
+  pad: I32 = 8
+  head_w: I32 = 38
+  head_h: I32 = 24
+  cell_w = (m_box.w - pad * 2 - head_w) / n.to_i32
+  cell_h = (m_box.h - pad * 2 - head_h) / n.to_i32
+
+  # Column headers
+  j: Usize = 0
+  while j < n
+    cx = m_box.x + pad + head_w + j.to_i32 * cell_w
+    code = lang_short_code(j.to_i32)
+    tw = canvas_measure_text_px(&u.canvas, code, 11, true)
+    canvas_draw_text_px(&u.canvas, cx + (cell_w - tw) / 2, m_box.y + pad + 4, code, 11, true, color_from_hex(st.ds.langs[j].hex_color))
+    j += 1
+  end
+
+  # Rows & cells
+  i: Usize = 0
+  while i < n
+    ry = m_box.y + pad + head_h + i.to_i32 * cell_h
+    rc = lang_short_code(i.to_i32)
+    canvas_draw_text_px(&u.canvas, m_box.x + pad + 4, ry + (cell_h - 12) / 2, rc, 11, true, color_from_hex(st.ds.langs[i].hex_color))
+
+    j = 0
+    while j < n
+      cr = Rect.new(m_box.x + pad + head_w + j.to_i32 * cell_w + 1, ry + 1, cell_w - 3, cell_h - 3)
+      if i == j
+        canvas_fill_rounded_rect(&u.canvas, cr, 4, u.theme.surface, 0, u.theme.surface)
+        dw = canvas_measure_text_px(&u.canvas, "-", 11, false)
+        canvas_draw_text_px(&u.canvas, cr.x + (cr.w - dw) / 2, cr.y + (cr.h - 11) / 2, "-", 11, false, u.theme.text_muted)
+      else
+        d = st.view.mat[i * n + j]
+        ed = st.view.edits[i * n + j]
+        bg = heatmap_cell_color(d, st.view.min_dist, st.view.max_dist, st.dark_mode)
+        hov = u.is_hovered(cr)
+        is_sel = st.has_pair() and ((i.to_i32 == st.pair_a and j.to_i32 == st.pair_b) or (j.to_i32 == st.pair_a and i.to_i32 == st.pair_b))
+        bdr = bg
+        bw: I32 = 0
+        if is_sel or hov
+          bdr = u.theme.text
+          bw = 1
+        end
+        if hov
+          u.cursor_hint = CursorShape.pointer
+          st.hover_edge_a = i.to_i32
+          st.hover_edge_b = j.to_i32
+        end
+        canvas_fill_rounded_rect(&u.canvas, cr, 4, bg, bw, bdr)
+        txt = fmt_value_short(st, d, ed)
+        tw = canvas_measure_text_px(&u.canvas, txt, 10, is_sel or hov)
+        canvas_draw_text_px(&u.canvas, cr.x + (cr.w - tw) / 2, cr.y + (cr.h - 10) / 2, txt, 10, is_sel or hov, u.theme.text)
+        if hov and u.input.mouse_released
+          st.set_pair(i.to_i32, j.to_i32)
+          st.right_tab = 0
+          st.pair_scroll = 0
+        end
+      end
+      j += 1
+    end
+    i += 1
+  end
+
+  u.space(4)
+  use_tok = (st.metric == lev.metric_token)
+  if use_tok
+    u.muted_label("Source size (tokens, concise first):")
+  else
+    u.muted_label("Source size (chars, concise first):")
+  end
+
+  # Sort languages by size ascending
+  ord = StaticArray[Usize, 8].zero()
+  vals = StaticArray[I32, 8].zero()
+  max_v: I32 = 1
+  k: Usize = 0
+  while k < n
+    ord[k] = k
+    v = st.view.lang_chars[k]
+    if use_tok
+      v = st.view.lang_tokens[k]
+    end
+    vals[k] = v
+    if v > max_v
+      max_v = v
+    end
+    k += 1
+  end
+
+  a: Usize = 0
+  while a < n
+    best = a
+    b = a + 1
+    while b < n
+      if vals[ord[b]] < vals[ord[best]]
+        best = b
+      end
+      b += 1
+    end
+    if best != a
+      tmp = ord[a]
+      ord[a] = ord[best]
+      ord[best] = tmp
+    end
+    a += 1
+  end
+
+  k = 0
+  while k < n
+    li = ord[k]
+    ll = st.ds.langs[li]
+    v = vals[li]
+    sr = u.allocate(0, 17)
+    canvas_fill_circle(&u.canvas, sr.x + 8, sr.y + 8, 4, color_from_hex(ll.hex_color))
+    canvas_draw_text_px(&u.canvas, sr.x + 17, sr.y + 2, ll.name, 11, true, u.theme.text)
+    bx = sr.x + 58
+    bw = sr.w - 168
+    if bw > 20
+      canvas_fill_rounded_rect(&u.canvas, Rect.new(bx, sr.y + 5, bw, 7), 3, u.theme.input_bg, 0, u.theme.input_bg)
+      fw = (bw.to_f64 * (v.to_f64 / max_v.to_f64) + 0.5).to_i32
+      if fw > 2
+        canvas_fill_rounded_rect(&u.canvas, Rect.new(bx, sr.y + 5, fw, 7), 3, color_from_hex(ll.hex_color), 0, color_from_hex(ll.hex_color))
+      end
+    end
+    unit = "ch"
+    if use_tok
+      unit = "tok"
+    end
+    meta = "#{v} #{unit} | #{st.view.lang_loc[li]}L"
+    mw = canvas_measure_text_px(&u.canvas, meta, 10, false)
+    canvas_draw_text_px(&u.canvas, sr.x + sr.w - mw - 2, sr.y + 3, meta, 10, false, u.theme.text_muted)
+    k += 1
+  end
+end
+
+def render_benchmarks_tab(u: Ui, st: GuiState) -> Void
+  u.hstack(30, 6) do |srow|
+    if seg_btn(srow, "All (#{st.ds.benchmarks.len})", st.scope_idx == 0)
+      st.scope_idx = 0
+      st.rebuild_view()
+    end
+    if seg_btn(srow, "Single-Threaded", st.scope_idx == 1)
+      st.scope_idx = 1
+      st.rebuild_view()
+    end
+    if seg_btn(srow, "Multi-Threaded", st.scope_idx == 2)
+      st.scope_idx = 2
+      st.rebuild_view()
+    end
+  end
+
+  u.muted_label("Click any benchmark to inspect its 8-language distance graph:")
+
+  rem_h = u.current_layout().bounds.y + u.current_layout().bounds.h - u.current_layout().cursor_y
+  if rem_h < 160
+    rem_h = 160
+  end
+  box = u.allocate(0, rem_h)
+  canvas_fill_rounded_rect(&u.canvas, box, 8, u.theme.input_bg, 1, u.theme.panel_border)
+
+  row_h: I32 = 27
+  vis = (box.h - 10) / row_h
+  if vis < 1
+    vis = 1
+  end
+  total = st.ds.benchmarks.len.to_i32
+  max_sc = total - vis
+  if max_sc < 0
+    max_sc = 0
+  end
+  if rect_contains(box, u.input.mouse_x, u.input.mouse_y) and u.input.scroll_y != 0
+    st.bench_scroll = st.bench_scroll - u.input.scroll_y * 2
+  end
+  if st.bench_scroll < 0
+    st.bench_scroll = 0
+  elsif st.bench_scroll > max_sc
+    st.bench_scroll = max_sc
+  end
+
+  canvas_push_clip(&u.canvas, Rect.new(box.x + 4, box.y + 4, box.w - 8, box.h - 8))
+  ry = box.y + 6
+  idx = st.bench_scroll
+  while idx < total and ry + row_h <= box.y + box.h - 4
+    bm = st.ds.benchmarks[idx.to_usize]
+    rr = Rect.new(box.x + 6, ry, box.w - 12, row_h - 3)
+    hov = u.is_hovered(rr)
+    is_sel = (st.scope_idx == 3 + idx)
+    if hov
+      u.cursor_hint = CursorShape.pointer
+    end
+    if is_sel
+      canvas_fill_rounded_rect(&u.canvas, rr, 6, color_with_alpha(u.theme.accent, 45), 1, u.theme.accent)
+    elsif hov
+      canvas_fill_rounded_rect(&u.canvas, rr, 6, u.theme.surface_hover, 0, u.theme.surface_hover)
+    end
+    tag = "ST"
+    tag_col = color_from_hex(0x38BDF8)
+    if bm.is_mt
+      tag = "MT"
+      tag_col = color_from_hex(0xFB923C)
+    end
+    canvas_fill_rounded_rect(&u.canvas, Rect.new(rr.x + 5, rr.y + 4, 24, 16), 4, color_with_alpha(tag_col, 42), 0, tag_col)
+    canvas_draw_text_px(&u.canvas, rr.x + 9, rr.y + 6, tag, 10, true, tag_col)
+    canvas_draw_text_px(&u.canvas, rr.x + 36, rr.y + 5, bm.id, 12, is_sel, u.theme.text)
+    desc_x = rr.x + 178
+    desc_w = rr.x + rr.w - desc_x - 8
+    if desc_w > 30
+      canvas_draw_text_px(&u.canvas, desc_x, rr.y + 6, truncate_px(&u.canvas, bm.desc, 11, false, desc_w), 11, false, u.theme.text_muted)
+    end
+    if hov and u.input.mouse_released
+      st.scope_idx = 3 + idx
+      st.rebuild_view()
+    end
+    ry += row_h
+    idx += 1
+  end
+  canvas_pop_clip(&u.canvas)
+end
+
+def render_gui(u: Ui, st: GuiState) -> Void
+  u.vstack(10) do |root|
+    # Header bar
+    sub = "#{st.ds.benchmarks.len} benchmarks x #{lev.num_langs} languages | #{st.ds.total_loc} LOC | #{lev.fmt_f1(st.ds.compute_ms)} ms | #{st.backend_label}"
+    root.header_bar("hlbench - Levenshtein Graph", sub) do |hb|
+      hb.push_right(268)
+      if hb.compact_button("Reset")
+        compute_layout_targets(st)
+        snap_nodes_to_targets(st)
+        st.anim_active = true
+      end
+      theme_lbl = "Light"
+      if !st.dark_mode
+        theme_lbl = "Dark"
+      end
+      if hb.compact_button(theme_lbl)
+        st.dark_mode = !st.dark_mode
+      end
+      if hb.compact_button("Quit")
+        st.should_quit = true
+      end
+    end
+
+    # Control strip
+    ctrl_r = root.allocate(0, 40)
+    canvas_fill_rounded_rect(&root.canvas, ctrl_r, 10, root.theme.panel_bg, 1, root.theme.panel_border)
+    inner_ctrl = Rect.new(ctrl_r.x + 10, ctrl_r.y + 6, ctrl_r.w - 20, 28)
+    root.layouts.push(LayoutFrame.new(inner_ctrl, 6, LayoutDir.horizontal))
+
+    # Metric group
+    ml = root.allocate(42, 28)
+    canvas_draw_text_px(&root.canvas, ml.x, ml.y + 7, "Metric", 11, true, root.theme.text_muted)
+    if seg_btn(root, "Token", st.metric == lev.metric_token)
+      st.metric = lev.metric_token
+      st.rebuild_view()
+    end
+    if seg_btn(root, "Norm", st.metric == lev.metric_norm_char)
+      st.metric = lev.metric_norm_char
+      st.rebuild_view()
+    end
+    if seg_btn(root, "Raw", st.metric == lev.metric_raw_char)
+      st.metric = lev.metric_raw_char
+      st.rebuild_view()
+    end
+
+    root.space(8)
+    ll = root.allocate(44, 28)
+    canvas_draw_text_px(&root.canvas, ll.x, ll.y + 7, "Layout", 11, true, root.theme.text_muted)
+    if seg_btn(root, "Force", st.layout_mode == layout_force)
+      st.layout_mode = layout_force
+      st.anim_active = true
+    end
+    if seg_btn(root, "MDS", st.layout_mode == layout_mds)
+      st.layout_mode = layout_mds
+      compute_layout_targets(st)
+      st.anim_active = true
+    end
+    if seg_btn(root, "Radial", st.layout_mode == layout_radial)
+      st.layout_mode = layout_radial
+      compute_layout_targets(st)
+      st.anim_active = true
+    end
+
+    root.space(8)
+    el = root.allocate(40, 28)
+    canvas_draw_text_px(&root.canvas, el.x, el.y + 7, "Edges", 11, true, root.theme.text_muted)
+    if seg_btn(root, "All", st.edge_mode == edges_all)
+      st.edge_mode = edges_all
+    end
+    if seg_btn(root, "MST", st.edge_mode == edges_mst)
+      st.edge_mode = edges_mst
+    end
+    if seg_btn(root, "Top-2", st.edge_mode == edges_top2)
+      st.edge_mode = edges_top2
+    end
+    if seg_btn(root, "Thresh", st.edge_mode == edges_thresh)
+      st.edge_mode = edges_thresh
+    end
+
+    root.space(8)
+    dl = root.allocate(36, 28)
+    canvas_draw_text_px(&root.canvas, dl.x, dl.y + 7, "Show", 11, true, root.theme.text_muted)
+    if seg_btn(root, "Dist", st.display_mode == disp_dist)
+      st.display_mode = disp_dist
+    end
+    if seg_btn(root, "Sim%", st.display_mode == disp_sim)
+      st.display_mode = disp_sim
+    end
+    if seg_btn(root, "Edits", st.display_mode == disp_edits)
+      st.display_mode = disp_edits
+    end
+
+    root.space(6)
+    lbl_txt = "Labels: On"
+    if !st.show_labels
+      lbl_txt = "Labels: Off"
+    end
+    if seg_btn(root, lbl_txt, st.show_labels)
+      st.show_labels = !st.show_labels
+    end
+
+    _ = root.layouts.pop()
+
+    # Main 2-column workspace
+    body_h = root.current_layout().bounds.y + root.current_layout().bounds.h - root.current_layout().cursor_y
+    if body_h < 420
+      body_h = 420
+    end
+    total_w = root.available_width()
+    right_w: I32 = 468
+    left_w = total_w - right_w - 10
+    if left_w < 540
+      left_w = 540
+      right_w = total_w - left_w - 10
+    end
+
+    root.columns(body_h, 10) do |cols|
+      # Left column: Interactive Graph Panel
+      gtitle = "#{lev.metric_label(st.metric)} - #{st.view.label}"
+      cols.panel_w(gtitle, left_w, body_h) do |lp|
+        if st.edge_mode == edges_thresh
+          t_pct = st.threshold * 100.0.to_f32
+          next_pct = lp.slider("Distance threshold (x0.01):", t_pct, 15.0.to_f32, 85.0.to_f32)
+          st.threshold = next_pct / 100.0.to_f32
+        end
+
+        canvas_h = lp.current_layout().bounds.y + lp.current_layout().bounds.h - lp.current_layout().cursor_y - 26
+        if canvas_h < 300
+          canvas_h = 300
+        end
+        gbox = lp.allocate(0, canvas_h)
+        render_graph_canvas(lp, st, gbox)
+
+        # Bottom legend bar
+        leg_r = lp.allocate(0, 20)
+        canvas_fill_rect(&lp.canvas, Rect.new(leg_r.x + 2, leg_r.y + 8, 16, 3), color_from_hex(0xF43F5E))
+        canvas_draw_text_px(&lp.canvas, leg_r.x + 22, leg_r.y + 3, "MST", 11, false, lp.theme.text_muted)
+        canvas_fill_rect(&lp.canvas, Rect.new(leg_r.x + 56, leg_r.y + 8, 16, 3), color_from_hex(0x38BDF8))
+        canvas_draw_text_px(&lp.canvas, leg_r.x + 76, leg_r.y + 3, "Closer", 11, false, lp.theme.text_muted)
+        canvas_fill_rect(&lp.canvas, Rect.new(leg_r.x + 124, leg_r.y + 8, 16, 2), color_from_hex(0x94A3B8))
+        canvas_draw_text_px(&lp.canvas, leg_r.x + 144, leg_r.y + 3, "Distant", 11, false, lp.theme.text_muted)
+
+        meta_s = "MDS var #{lev.fmt_pct1(st.view.mds.var_exp)} | Drag nodes | Click edge | Esc quit"
+        mw = canvas_measure_text_px(&lp.canvas, meta_s, 11, false)
+        canvas_draw_text_px(&lp.canvas, leg_r.x + leg_r.w - mw, leg_r.y + 3, meta_s, 11, false, lp.theme.text_muted)
+      end
+
+      # Right column: Inspector / Matrix / Benchmarks
+      cols.panel_w("Analysis & Explorer", right_w, body_h) do |rp|
+        tab_labels = Array[String].new()
+        tab_labels.push("Inspector")
+        tab_labels.push("Matrix 8x8")
+        tab_labels.push("Benchmarks")
+        st.right_tab = rp.tabs(tab_labels, st.right_tab)
+
+        if st.right_tab == 0
+          render_inspector_tab(rp, st)
+        elsif st.right_tab == 1
+          render_matrix_tab(rp, st)
+        else
+          render_benchmarks_tab(rp, st)
+        end
+      end
+    end
+  end
+end
+
+def render_gui_headless_ppm(st: GuiState, ppm_path: String) -> Bool
+  raw_opt = gui_calloc((gui_win_w * gui_win_h).to_usize, 4)
+  if raw_opt == nil
+    return false
+  end
+  defer gui_free(raw_opt)
+
+  fe = font_engine_empty()
+  _ = font_engine_init(&fe)
+  defer font_engine_close(&fe)
+
+  c = canvas_init(bitcast[Ptr[U32]](raw_opt), gui_win_w, gui_win_h)
+  canvas_set_font(&c, &fe)
+  inp = InputState.new()
+  th = theme_dark()
+  if !st.dark_mode
+    th = theme_light()
+  end
+  u = Ui.new(c, th, inp)
+  u.begin_frame(c, th, inp)
+  render_gui(u, st)
+  u.end_frame()
+  canvas_save_ppm(&u.canvas, ppm_path)
+end
+
+def run_gui(cfg: GuiConfig) -> I32
+  root = lev.resolve_hbench_root(cfg.root_dir)
+  ds = lev.compute_dataset(root)
+  if ds.error_msg.len > 0 or ds.benchmarks.len == 0
+    puts("hlbench-gui: #{ds.error_msg}")
+    return 1
+  end
+
+  st = GuiState.new(ds, cfg)
+
+  if cfg.headless
+    if !render_gui_headless_ppm(st, cfg.headless_out)
+      puts("hlbench-gui: failed to write headless PPM '#{cfg.headless_out}'")
+      return 1
+    end
+    puts("HLBENCH_GUI_HEADLESS_OK #{cfg.headless_out} (#{gui_win_w}x#{gui_win_h})")
+    return 0
+  end
+
+  fe = font_engine_empty()
+  _ = font_engine_init(&fe)
+  defer font_engine_close(&fe)
+
+  win = window_empty()
+  if !window_open(&win, "hlbench — Language Levenshtein Distance", gui_win_w, gui_win_h, cfg.backend)
+    puts("hlbench-gui: no Wayland or X11 display available (try --headless /tmp/hlbench_gui.ppm)")
+    return 1
+  end
+  defer window_close(&win)
+
+  st.backend_label = window_backend_label(&win)
+  pb0 = window_pixel_buffer(&win)
+  p0_opt = pb0.pixels
+  if p0_opt == nil
+    puts("hlbench-gui: failed to acquire pixel buffer")
+    return 1
+  end
+  c0 = canvas_init(p0_opt, pb0.width, pb0.height)
+  canvas_set_font(&c0, &fe)
+  inp = InputState.new()
+  u = Ui.new(c0, theme_dark(), inp)
+
+  frames: I32 = 0
+  while !window_is_closed(&win) and !st.should_quit
+    if window_needs_redraw(&win) or st.anim_active or frames == 0 or cfg.max_frames > 0
+      th = theme_dark()
+      if !st.dark_mode
+        th = theme_light()
+      end
+      inp.sync_from_win(window_input(&win))
+      pb = window_pixel_buffer(&win)
+      px_opt = pb.pixels
+      if px_opt != nil
+        c = canvas_init(px_opt, pb.width, pb.height)
+        canvas_set_font(&c, &fe)
+        u.begin_frame(c, th, inp)
+        render_gui(u, st)
+        u.end_frame()
+        window_set_cursor(&win, u.cursor_hint)
+        _ = window_present(&win)
+        frames += 1
+        if cfg.max_frames > 0 and frames >= cfg.max_frames
+          puts("HLBENCH_GUI_LIVE_OK backend=#{st.backend_label} frames=#{frames} size=#{pb.width}x#{pb.height}")
+          return 0
+        end
+      end
+    end
+
+    window_begin_frame_input(&win)
+    timeout_ms: I32 = 16
+    if !st.anim_active
+      timeout_ms = 50
+    end
+    _ = window_pump_events(&win, timeout_ms)
+    cur_in = window_input(&win)
+    if cur_in.escape_pressed
+      break
+    end
+  end
+  0
+end
