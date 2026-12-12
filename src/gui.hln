@@ -9,6 +9,7 @@ import "hlwin/window"
 import "hlgui/ui"
 import "std/math" as math
 import "std/str" as str
+import "std/time" as time
 import "levenshtein" as lev
 
 const gui_win_w: I32 = 1280
@@ -29,6 +30,7 @@ const disp_edits: I32 = 2
 
 extern "C" def gui_calloc(nmemb: Usize, size: Usize) -> Ptr[U8]? = "calloc"
 extern "C" def gui_free(ptr: Ptr[U8]?) -> Void = "free"
+extern "C" def gui_memcpy(dst: Ptr[U8], src: Ptr[U8], n: Usize) -> Ptr[U8] = "memcpy"
 
 class GuiConfig
   root_dir: String
@@ -73,6 +75,10 @@ class GuiState
   hover_node: I32
   hover_edge_a: I32
   hover_edge_b: I32
+  ext_hover_a: I32
+  ext_hover_b: I32
+  next_ext_hover_a: I32
+  next_ext_hover_b: I32
   drag_node: I32
   drag_start_x: I32
   drag_start_y: I32
@@ -82,6 +88,7 @@ class GuiState
   pair_scroll: I32
   should_quit: Bool
   anim_active: Bool
+  dirty: Bool
   nx: StaticArray[F64, 8]
   ny: StaticArray[F64, 8]
   vx: StaticArray[F64, 8]
@@ -109,6 +116,10 @@ class GuiState
     @hover_node = -1
     @hover_edge_a = -1
     @hover_edge_b = -1
+    @ext_hover_a = -1
+    @ext_hover_b = -1
+    @next_ext_hover_a = -1
+    @next_ext_hover_b = -1
     @drag_node = -1
     @drag_start_x = 0
     @drag_start_y = 0
@@ -117,7 +128,8 @@ class GuiState
     @bench_scroll = 0
     @pair_scroll = 0
     @should_quit = false
-    @anim_active = true
+    @anim_active = false
+    @dirty = true
     @nx = StaticArray[F64, 8].zero()
     @ny = StaticArray[F64, 8].zero()
     @vx = StaticArray[F64, 8].zero()
@@ -359,7 +371,7 @@ def step_graph_physics(st: GuiState) -> Void
     k_spring: F64 = 0.022
     k_repel: F64 = 3200.0
     k_center: F64 = 0.005
-    damping: F64 = 0.80
+    damping: F64 = 0.76
 
     i: Usize = 0
     while i < n
@@ -419,7 +431,17 @@ def step_graph_physics(st: GuiState) -> Void
       st.ny[i] = ny
       i += 1
     end
-    st.anim_active = (max_move > 0.12) or (st.drag_node >= 0)
+    if max_move <= 0.22 and st.drag_node < 0
+      k: Usize = 0
+      while k < n
+        st.vx[k] = 0.0
+        st.vy[k] = 0.0
+        k += 1
+      end
+      st.anim_active = false
+    else
+      st.anim_active = true
+    end
   else
     i: Usize = 0
     while i < n
@@ -433,13 +455,18 @@ def step_graph_physics(st: GuiState) -> Void
       if dist > max_move
         max_move = dist
       end
-      st.nx[i] = st.nx[i] + dx * 0.22
-      st.ny[i] = st.ny[i] + dy * 0.22
+      if dist <= 0.4
+        st.nx[i] = st.tx[i]
+        st.ny[i] = st.ty[i]
+      else
+        st.nx[i] = st.nx[i] + dx * 0.24
+        st.ny[i] = st.ny[i] + dy * 0.24
+      end
       st.vx[i] = 0.0
       st.vy[i] = 0.0
       i += 1
     end
-    st.anim_active = (max_move > 0.35) or (st.drag_node >= 0)
+    st.anim_active = (max_move > 0.4) or (st.drag_node >= 0)
   end
 end
 
@@ -554,19 +581,25 @@ def render_graph_canvas(u: Ui, st: GuiState, box: Rect) -> Void
     compute_layout_targets(st)
     if !st.layout_initialized
       snap_nodes_to_targets(st)
-      # Pre-settle force layout slightly for clean initial frame
+      # Pre-settle force layout fully so initial frame opens rock-steady
       if st.layout_mode == layout_force
         k: I32 = 0
-        while k < 45
+        while k < 140
           step_graph_physics(st)
+          if !st.anim_active
+            break
+          end
           k += 1
         end
       end
+      st.anim_active = false
       st.layout_initialized = true
     end
   end
 
-  step_graph_physics(st)
+  if st.anim_active or st.drag_node >= 0
+    step_graph_physics(st)
+  end
 
   # Background & subtle dot grid
   bg_col = color_from_hex(0x0B0F17)
@@ -643,7 +676,7 @@ def render_graph_canvas(u: Ui, st: GuiState, box: Rect) -> Void
   if hov_ea >= 0
     st.hover_edge_a = hov_ea
     st.hover_edge_b = hov_eb
-  elsif in_box
+  else
     st.hover_edge_a = -1
     st.hover_edge_b = -1
   end
@@ -735,9 +768,13 @@ def render_graph_canvas(u: Ui, st: GuiState, box: Rect) -> Void
     end
   end
 
-  # Determine active pair highlight (hover or selected)
+  # Determine active pair highlight (graph hover, right-panel hover, or selected)
   act_a = st.hover_edge_a
   act_b = st.hover_edge_b
+  if act_a < 0 and st.ext_hover_a >= 0
+    act_a = st.ext_hover_a
+    act_b = st.ext_hover_b
+  end
   if act_a < 0 and st.has_pair()
     act_a = st.pair_a
     act_b = st.pair_b
@@ -837,8 +874,43 @@ def render_graph_canvas(u: Ui, st: GuiState, box: Rect) -> Void
         th = canvas_text_height_px(&u.canvas, 11, is_act)
         pw = tw + 12
         ph: I32 = 18
-        mx_e = box.x + ((st.nx[i] + st.nx[j]) * 0.5).to_i32
-        my_e = box.y + ((st.ny[i] + st.ny[j]) * 0.5).to_i32
+        # Pick t in {0.5, 0.34, 0.66} that stays farthest from any non-endpoint node
+        best_t: F64 = 0.5
+        best_clear: F64 = -1.0
+        cand_idx: I32 = 0
+        while cand_idx < 3
+          ct: F64 = 0.5
+          if cand_idx == 1
+            ct = 0.34
+          elsif cand_idx == 2
+            ct = 0.66
+          end
+          cx_p = st.nx[i] + (st.nx[j] - st.nx[i]) * ct
+          cy_p = st.ny[i] + (st.ny[j] - st.ny[i]) * ct
+          min_clear: F64 = 1000000.0
+          nk: Usize = 0
+          while nk < n
+            if nk != i and nk != j
+              ddx = cx_p - st.nx[nk]
+              ddy = cy_p - (st.ny[nk] + 10.0)
+              cd = (ddx * ddx + ddy * ddy).sqrt()
+              if cd < min_clear
+                min_clear = cd
+              end
+            end
+            nk += 1
+          end
+          if min_clear > best_clear
+            best_clear = min_clear
+            best_t = ct
+          end
+          if cand_idx == 0 and min_clear >= 48.0
+            break
+          end
+          cand_idx += 1
+        end
+        mx_e = box.x + (st.nx[i] + (st.nx[j] - st.nx[i]) * best_t + 0.5).to_i32
+        my_e = box.y + (st.ny[i] + (st.ny[j] - st.ny[i]) * best_t + 0.5).to_i32
         pr = Rect.new(mx_e - pw / 2, my_e - ph / 2, pw, ph)
         bdr = u.theme.panel_border
         tcol = u.theme.text_muted
@@ -1246,8 +1318,8 @@ def render_inspector_tab(u: Ui, st: GuiState) -> Void
     hov = u.is_hovered(rr)
     if hov
       u.cursor_hint = CursorShape.pointer
-      st.hover_edge_a = st.focus_idx
-      st.hover_edge_b = pj.to_i32
+      st.next_ext_hover_a = st.focus_idx
+      st.next_ext_hover_b = pj.to_i32
     end
     rbg = u.theme.surface
     rbdr = u.theme.panel_border
@@ -1335,8 +1407,8 @@ def render_matrix_tab(u: Ui, st: GuiState) -> Void
         end
         if hov
           u.cursor_hint = CursorShape.pointer
-          st.hover_edge_a = i.to_i32
-          st.hover_edge_b = j.to_i32
+          st.next_ext_hover_a = i.to_i32
+          st.next_ext_hover_b = j.to_i32
         end
         canvas_fill_rounded_rect(&u.canvas, cr, 4, bg, bw, bdr)
         txt = fmt_value_short(st, d, ed)
@@ -1510,6 +1582,8 @@ def render_benchmarks_tab(u: Ui, st: GuiState) -> Void
 end
 
 def render_gui(u: Ui, st: GuiState) -> Void
+  st.next_ext_hover_a = -1
+  st.next_ext_hover_b = -1
   u.vstack(10) do |root|
     # Header bar
     sub = "#{st.ds.benchmarks.len} benchmarks x #{lev.num_langs} languages | #{st.ds.total_loc} LOC | #{lev.fmt_f1(st.ds.compute_ms)} ms | #{st.backend_label}"
@@ -1701,6 +1775,19 @@ def render_gui_headless_ppm(st: GuiState, ppm_path: String) -> Bool
   canvas_save_ppm(&u.canvas, ppm_path)
 end
 
+def window_ready_to_present(win: Ptr[Window], elapsed_ms: I64) -> Bool
+  if win.active_backend == DisplayBackend.wayland
+    back_busy = win.wl.buf_busy[win.wl.back_idx]
+    if back_busy and elapsed_ms < 80
+      return false
+    end
+    if win.wl.frame_pending and elapsed_ms < 50
+      return false
+    end
+  end
+  true
+end
+
 def run_gui(cfg: GuiConfig) -> I32
   root = lev.resolve_hbench_root(cfg.root_dir)
   ds = lev.compute_dataset(root)
@@ -1725,7 +1812,7 @@ def run_gui(cfg: GuiConfig) -> I32
   defer font_engine_close(&fe)
 
   win = window_empty()
-  if !window_open(&win, "hlbench — Language Levenshtein Distance", gui_win_w, gui_win_h, cfg.backend)
+  if !window_open(&win, "hlbench - Language Levenshtein Distance", gui_win_w, gui_win_h, cfg.backend)
     puts("hlbench-gui: no Wayland or X11 display available (try --headless /tmp/hlbench_gui.ppm)")
     return 1
   end
@@ -1738,41 +1825,86 @@ def run_gui(cfg: GuiConfig) -> I32
     puts("hlbench-gui: failed to acquire pixel buffer")
     return 1
   end
-  c0 = canvas_init(p0_opt, pb0.width, pb0.height)
+
+  # Private offscreen shadow framebuffer so the compositor never sees partial draws
+  shadow_w: I32 = pb0.width
+  shadow_h: I32 = pb0.height
+  shadow_bytes = (shadow_w * shadow_h).to_usize * 4
+  shadow_opt = gui_calloc((shadow_w * shadow_h).to_usize, 4)
+  if shadow_opt == nil
+    puts("hlbench-gui: failed to allocate offscreen framebuffer")
+    return 1
+  end
+
+  c0 = canvas_init(bitcast[Ptr[U32]](shadow_opt), shadow_w, shadow_h)
   canvas_set_font(&c0, &fe)
   inp = InputState.new()
   u = Ui.new(c0, theme_dark(), inp)
 
   frames: I32 = 0
+  last_present_ns: I64 = 0
   while !window_is_closed(&win) and !st.should_quit
-    if window_needs_redraw(&win) or st.anim_active or frames == 0 or cfg.max_frames > 0
-      th = theme_dark()
-      if !st.dark_mode
-        th = theme_light()
-      end
-      inp.sync_from_win(window_input(&win))
+    now_ns = time.monotonic_ns()
+    elapsed_ms = (now_ns - last_present_ns) / 1000000
+    want_draw = window_needs_redraw(&win) or st.anim_active or st.dirty or frames == 0 or cfg.max_frames > 0
+    can_present = (frames == 0) or (cfg.max_frames > 0) or (elapsed_ms >= 14 and window_ready_to_present(&win, elapsed_ms))
+
+    if want_draw and can_present
       pb = window_pixel_buffer(&win)
       px_opt = pb.pixels
-      if px_opt != nil
-        c = canvas_init(px_opt, pb.width, pb.height)
+      if px_opt != nil and pb.width > 0 and pb.height > 0
+        if pb.width != shadow_w or pb.height != shadow_h
+          gui_free(shadow_opt)
+          shadow_w = pb.width
+          shadow_h = pb.height
+          shadow_bytes = (shadow_w * shadow_h).to_usize * 4
+          shadow_opt = gui_calloc((shadow_w * shadow_h).to_usize, 4)
+          if shadow_opt == nil
+            break
+          end
+        end
+
+        if shadow_opt == nil
+          break
+        end
+        shadow_ptr: Ptr[U8] = shadow_opt
+        th = theme_dark()
+        if !st.dark_mode
+          th = theme_light()
+        end
+        inp.sync_from_win(window_input(&win))
+        c = canvas_init(bitcast[Ptr[U32]](shadow_ptr), shadow_w, shadow_h)
         canvas_set_font(&c, &fe)
         u.begin_frame(c, th, inp)
         render_gui(u, st)
         u.end_frame()
+
+        # Sync right-panel external hover state cleanly for next frame if changed
+        hover_changed = (st.next_ext_hover_a != st.ext_hover_a) or (st.next_ext_hover_b != st.ext_hover_b)
+        st.ext_hover_a = st.next_ext_hover_a
+        st.ext_hover_b = st.next_ext_hover_b
+        st.dirty = hover_changed
+
+        # Atomic blit from completed offscreen shadow buffer into compositor back buffer
+        _ = gui_memcpy(bitcast[Ptr[U8]](px_opt), shadow_ptr, shadow_bytes)
         window_set_cursor(&win, u.cursor_hint)
         _ = window_present(&win)
+        window_begin_frame_input(&win)
+        last_present_ns = time.monotonic_ns()
         frames += 1
         if cfg.max_frames > 0 and frames >= cfg.max_frames
           puts("HLBENCH_GUI_LIVE_OK backend=#{st.backend_label} frames=#{frames} size=#{pb.width}x#{pb.height}")
+          gui_free(shadow_opt)
           return 0
         end
       end
     end
 
-    window_begin_frame_input(&win)
-    timeout_ms: I32 = 16
-    if !st.anim_active
-      timeout_ms = 50
+    timeout_ms: I32 = 32
+    if want_draw and !can_present
+      timeout_ms = 4
+    elsif st.anim_active or st.dirty
+      timeout_ms = 8
     end
     _ = window_pump_events(&win, timeout_ms)
     cur_in = window_input(&win)
@@ -1780,5 +1912,7 @@ def run_gui(cfg: GuiConfig) -> I32
       break
     end
   end
+
+  gui_free(shadow_opt)
   0
 end

@@ -2,7 +2,12 @@
 
 All notable changes and recorded benchmark samples for `hbench` are documented in this file.
 
-## [Unreleased]
+## [0.2.1] - 2026-12-11
+
+### Fixed
+- Eliminated `hlbench-gui` flicker on Wayland by rendering into a private offscreen shadow framebuffer with atomic blit before `window_present`, gating presentation on `wl_callback.done` and free `wl_shm` back buffers, deferring input reset until after frame consumption, damping Force-layout micro-jitter, synchronizing right-panel edge hover, and avoiding node-label overlap on edge distance pills ([`src/gui.hln`](src/gui.hln)).
+
+## [0.2.0] - 2026-12-11
 
 ### Full-Suite Sample Run (hlc 0.4.0 / 0.4.0-RC, Linux x86_64, 20 benchmarks × 8 languages, 2 passes)
 
