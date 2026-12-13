@@ -2,6 +2,9 @@
 
 Cross-language synthetic benchmark suite for comparing **H** (`.hln`) against **C**, **C3**, **Rust**, **D**, **V**, **Go**, and **C#** on identical algorithms, inputs, and deterministic outputs.
 
+> [!NOTE]
+> **Developer's Note:** AI was used throughout this project for coding/development.
+
 ## Purpose
 
 `hbench` is a collection of synthetic single-threaded microbenchmarks designed for compiler performance debugging, codegen inspection, runtime/GC profiling, and regression tracking. Every benchmark emits a deterministic `RESULT=...` checksum line that the harness verifies for exact equality across all languages before recording timings.
