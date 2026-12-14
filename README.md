@@ -62,4 +62,4 @@ python3 scripts/run.py --only 06_sha256 --only 14_blake3 --langs c,c3,rs,go,cs,h
 
 ## License
 
-MIT-CMU — see [LICENSE](LICENSE).
+BSD 3-Clause License (BSD-3-Clause) — see [LICENSE](LICENSE).

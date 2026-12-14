@@ -2,6 +2,11 @@
 
 All notable changes and recorded benchmark samples for `hbench` are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- Changed project license from MIT-CMU to BSD-3-Clause ([LICENSE](LICENSE)).
+
 ## [0.2.1] - 2026-12-11
 
 ### Fixed
