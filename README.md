@@ -5,7 +5,7 @@
 Cross-language synthetic benchmark suite for comparing **H** (`.hln`) against **C**, **C3**, **Rust**, **D**, **V**, **Go**, and **C#** on identical algorithms, inputs, and deterministic outputs.
 
 > [!NOTE]
-> **Developer's Note:** AI was used throughout this project for coding/development.
+> **Developer's Note:** AI was used throughout development of this project.
 
 ## Purpose
 
