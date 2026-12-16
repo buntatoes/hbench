@@ -1,5 +1,7 @@
 # hbench
 
+[![License: BSD-3-Clause](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg)](LICENSE)
+
 Cross-language synthetic benchmark suite for comparing **H** (`.hln`) against **C**, **C3**, **Rust**, **D**, **V**, **Go**, and **C#** on identical algorithms, inputs, and deterministic outputs.
 
 > [!NOTE]
