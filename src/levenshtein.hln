@@ -138,17 +138,41 @@ def resolve_hbench_root(explicit_dir: String) -> String
     end
     bin_dir = path.dirname(exe_real)
     p1 = path.dirname(bin_dir)
-    if p1.len > 0 and fs.is_dir(path.join(p1, "benchmarks"))
-      return p1
+    if p1.len > 0
+      if fs.is_dir(path.join(p1, "benchmarks"))
+        return p1
+      end
+      s1 = path.join(path.join(p1, "share"), "hbench")
+      if fs.is_dir(path.join(s1, "benchmarks"))
+        return s1
+      end
     end
     p2 = path.dirname(p1)
-    if p2.len > 0 and fs.is_dir(path.join(p2, "benchmarks"))
-      return p2
+    if p2.len > 0
+      if fs.is_dir(path.join(p2, "benchmarks"))
+        return p2
+      end
+      s2 = path.join(path.join(p2, "share"), "hbench")
+      if fs.is_dir(path.join(s2, "benchmarks"))
+        return s2
+      end
+    end
+  end
+
+  xdg_data = env.get("XDG_DATA_HOME")
+  if xdg_data != nil and xdg_data.len > 0
+    cand_xdg = path.join(xdg_data, "hbench")
+    if fs.is_dir(path.join(cand_xdg, "benchmarks"))
+      return cand_xdg
     end
   end
 
   home = env.home_dir()
   if home != nil and home.len > 0
+    cand_local = path.join(path.join(path.join(home, ".local"), "share"), "hbench")
+    if fs.is_dir(path.join(cand_local, "benchmarks"))
+      return cand_local
+    end
     cand = path.join(path.join(home, "Projects"), "hbench")
     if fs.is_dir(path.join(cand, "benchmarks"))
       return cand

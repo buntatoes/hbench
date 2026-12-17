@@ -1,0 +1,108 @@
+# Unit and headless rendering tests for the native H Levenshtein GUI.
+
+import "std/fs" as fs
+import "std/path" as path
+import "std/str" as str
+import "std/test" as test
+import "levenshtein" as lev
+import "gui" as gui
+
+def test_gui_state_and_formatting() -> Void
+  test.assert_eq_str(gui.lang_short_code(0), "C", "short code 0")
+  test.assert_eq_str(gui.lang_short_code(1), "C3", "short code 1")
+  test.assert_eq_str(gui.lang_short_code(2), "Rs", "short code 2")
+  test.assert_eq_str(gui.lang_short_code(3), "D", "short code 3")
+  test.assert_eq_str(gui.lang_short_code(4), "V", "short code 4")
+  test.assert_eq_str(gui.lang_short_code(5), "Go", "short code 5")
+  test.assert_eq_str(gui.lang_short_code(6), "C#", "short code 6")
+  test.assert_eq_str(gui.lang_short_code(7), "H", "short code 7")
+
+  root = lev.resolve_hbench_root("")
+  ds = lev.compute_dataset(root)
+  test.assert_eq_str(ds.error_msg, "", "dataset ok for gui")
+
+  cfg = gui.GuiConfig.new()
+  cfg.root_dir = root
+  st = gui.GuiState.new(ds, cfg)
+  test.assert_eq_bool(st.dark_mode, true, "default dark_mode is true")
+  test.assert_eq_bool(st.has_pair(), false, "no initial pair")
+
+  st.set_pair(7, 2)
+  test.assert_eq_bool(st.has_pair(), true, "pair active after set_pair")
+  test.assert_eq_i64(st.pair_a.to_i64, 2, "pair_a normalized to min index")
+  test.assert_eq_i64(st.pair_b.to_i64, 7, "pair_b normalized to max index")
+
+  st.set_pair(4, 4)
+  test.assert_eq_bool(st.has_pair(), false, "same-index set_pair clears pair")
+
+  st.set_pair(0, 7)
+  st.clear_pair()
+  test.assert_eq_bool(st.has_pair(), false, "clear_pair clears pair")
+
+  st.display_mode = gui.disp_dist
+  test.assert_eq_str(gui.fmt_value_short(st, 0.25, 120.0), "0.250", "disp_dist format")
+  st.display_mode = gui.disp_sim
+  test.assert_eq_str(gui.fmt_value_short(st, 0.25, 120.0), "75.0%", "disp_sim format")
+  st.display_mode = gui.disp_edits
+  test.assert_eq_str(gui.fmt_value_short(st, 0.25, 1500.0), "1.5k", "disp_edits >= 1000")
+end
+
+def test_gui_headless_ppm_render() -> Void
+  root = lev.resolve_hbench_root("")
+  ds = lev.compute_dataset(root)
+  test.assert_eq_str(ds.error_msg, "", "dataset ok")
+
+  dark_ppm = path.join(fs.temp_dir(), "hbench_test_dark.ppm")
+  light_ppm = path.join(fs.temp_dir(), "hbench_test_light.ppm")
+  _ = fs.remove(dark_ppm)
+  _ = fs.remove(light_ppm)
+  defer fs.remove(dark_ppm)
+  defer fs.remove(light_ppm)
+
+  cfg_dark = gui.GuiConfig.new()
+  cfg_dark.root_dir = root
+  cfg_dark.dark_mode = true
+  cfg_dark.initial_layout = gui.layout_force
+  st_dark = gui.GuiState.new(ds, cfg_dark)
+  test.assert_eq_bool(gui.render_gui_headless_ppm(st_dark, dark_ppm), true, "dark headless PPM render")
+
+  cfg_light = gui.GuiConfig.new()
+  cfg_light.root_dir = root
+  cfg_light.dark_mode = false
+  cfg_light.initial_layout = gui.layout_mds
+  cfg_light.initial_tab = 1
+  st_light = gui.GuiState.new(ds, cfg_light)
+  test.assert_eq_bool(gui.render_gui_headless_ppm(st_light, light_ppm), true, "light MDS headless PPM render")
+
+  # P6\n1280 820\n255\n is 16 bytes + 1280 * 820 * 3 RGB bytes = 3148816 bytes
+  expected_bytes: I64 = 16 + 1280 * 820 * 3
+  sz_d = fs.file_size(dark_ppm)
+  sz_l = fs.file_size(light_ppm)
+  test.assert(sz_d != nil and sz_d == expected_bytes, "dark PPM exact byte size")
+  test.assert(sz_l != nil and sz_l == expected_bytes, "light PPM exact byte size")
+
+  match fs.read_bytes(dark_ppm)
+  when .ok(bytes_d)
+    hdr = bytes_d.as_slice.slice(0, 16).to_string
+    test.assert_eq_str(hdr, "P6\n1280 820\n255\n", "dark PPM P6 header")
+    match fs.read_bytes(light_ppm)
+    when .ok(bytes_l)
+      hdr_l = bytes_l.as_slice.slice(0, 16).to_string
+      test.assert_eq_str(hdr_l, "P6\n1280 820\n255\n", "light PPM P6 header")
+      differs = false
+      k: Usize = 16
+      while k < 3000 and k < bytes_d.len and k < bytes_l.len
+        if bytes_d[k] != bytes_l[k]
+          differs = true
+          break
+        end
+        k += 1
+      end
+      test.assert_eq_bool(differs, true, "dark and light themes render distinct pixels")
+    when .err(e)
+      test.assert(false, "failed reading light PPM: #{e}")
+    end
+  when .err(e)
+    test.assert(false, "failed reading dark PPM: #{e}")
+  end
+end

@@ -31,6 +31,40 @@ Cross-language synthetic benchmark suite for comparing **H** (`.hln`) against **
 | `benchmarks/14_blake3` | Pure-language streaming BLAKE3 Merkle-tree hashing over `128 MiB` | 32-bit ARX quarter-rounds, stack Merkle reduction |
 | `benchmarks/15_regex_nfa` | 29-state Thompson NFA bytecode VM across `400,000` lines | Small state-set simulation, switch dispatch, byte scans |
 
+## Install
+
+### Homebrew (Linux & macOS)
+
+Installs `hlbench`, `hlbench-gui`, and the benchmark suite data, and registers the desktop launcher (`.desktop` on Linux, `.app` bundle on macOS):
+
+```sh
+brew install --HEAD buntatoes/tap/hbench
+```
+
+### `hlpkg` package manager
+
+Installs the `hlbench` CLI and built-in `hlbench gui` launcher into `~/.local/bin`:
+
+```sh
+hlpkg install buntatoes/hbench --name hlbench
+```
+
+### `curl` install script
+
+Installs `hlbench`, `hlbench-gui`, and `benchmarks/` into `~/.local` (customizable via `PREFIX`) and registers `hlbench-gui` in the user's applications directory:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/buntatoes/hbench/main/scripts/install.sh | sh
+```
+
+### Build from source
+
+```sh
+make build
+make test
+make install
+```
+
 ## Running
 
 Prerequisites on `PATH` (for the full suite): `gcc` (or `clang`), `c3c`, `rustc`, `ldc2`, `v`, `go`, `dotnet`, `hlc`, and `python3`.

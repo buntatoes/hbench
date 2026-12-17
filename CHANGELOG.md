@@ -4,8 +4,40 @@ All notable changes and recorded benchmark samples for `hbench` are documented i
 
 ## [Unreleased]
 
+### Added
+- Added Homebrew tap formula support (`buntatoes/tap/hbench`), `hlpkg install` remote dependency manifest (`h.toml` + `h.lock` pinned to `hllibs v0.4.2`), POSIX `curl` installer ([`scripts/install.sh`](scripts/install.sh)), and desktop launcher/icon assets ([`assets/hlbench-gui.desktop`](assets/hlbench-gui.desktop), [`assets/hbench.svg`](assets/hbench.svg)) registering `hlbench-gui` into the user's applications directory (`$XDG_DATA_HOME/applications` on Linux/FreeBSD, `~/Applications/hlbench-gui.app` or `/Applications/hlbench-gui.app` on macOS).
+- Expanded unit and integration tests covering large multi-word Myers parity (`>256` bytes), all-language comment stripping, full 20×8 dataset/MDS/MST scope views, runner target resolution/CSV/median helpers (`tests/runner_test.hln`), headless dark/light PPM rendering (`tests/gui_test.hln`), and CLI/Python harness/installer checks (`tests/test_harness.py`).
+
 ### Changed
+- Updated `resolve_hbench_root` in [`src/levenshtein.hln`](src/levenshtein.hln) to discover installed `benchmarks/` data under `<prefix>/share/hbench` and `$XDG_DATA_HOME/hbench`, updated [`Makefile`](Makefile) `PREFIX` default to `$(HOME)/.local` with share/desktop installation and unified `test` target, and documented installation options in [`README.md`](README.md).
 - Changed project license from MIT-CMU to BSD-3-Clause ([LICENSE](LICENSE)).
+
+### Full-Suite Sample Run (hlc 0.5.0 vs gcc 14.2.0, Linux x86_64, 20 benchmarks × 2 languages, 2 passes)
+
+Recorded across 2 independent passes of `python3 scripts/run.py --langs c,h --warmup 1 --runs 5` (`10` timed samples per language per benchmark; values are combined 10-sample medians in milliseconds). Compilers: `gcc (Debian 14.2.0-19) 14.2.0` (`-O3 -std=c11 -pthread -lm`), `hlc 0.5.0` (`-O3`).
+
+| Benchmark | C (`gcc`) | H (`hlc`) | Parity Checksum |
+| :--- | ---: | ---: | :--- |
+| `01_sieve` | 84.64 ms | 71.86 ms | `RESULT=5761455:17422162` |
+| `02_nbody` | 764.25 ms | 756.80 ms | `RESULT=-169031665` |
+| `03_matmul` | 18.06 ms | 18.96 ms | `RESULT=26242188:15750000` |
+| `04_mandelbrot` | 772.47 ms | 821.96 ms | `RESULT=1594960:14681621457362101993` |
+| `05_quicksort` | 90.07 ms | 88.55 ms | `RESULT=1:19606741146561:9231308693830019223:18446737634249660920` |
+| `06_sha256` | 282.58 ms | 330.88 ms | `RESULT=52bc53846995fd9be5576e1806b9aa336ed6c8a7ca6dba6ee19ca791617d1a53` |
+| `07_hashmap` | 124.39 ms | 121.12 ms | `RESULT=1500000:1500000:5625008250000` |
+| `08_binary_trees` | 136.91 ms | 143.02 ms | `RESULT=262143:14592688:131071` |
+| `09_json_parse` | 9.84 ms | 8.72 ms | `RESULT=200000:3250000:4999950000:4999950000:66666` |
+| `10_dijkstra` | 96.54 ms | 94.46 ms | `RESULT=1301433947 4191` |
+| `11_fft` | 80.54 ms | 72.33 ms | `RESULT=3998720:789757` |
+| `12_raytrace` | 16.47 ms | 16.34 ms | `RESULT=9817260:12124669:15460613` |
+| `13_lz77` | 33.88 ms | 34.45 ms | `RESULT=1843973:6235489784869813101` |
+| `14_blake3` | 126.57 ms | 142.02 ms | `RESULT=4ec337e3aad2c0aaa15e0b62f2e7d10c41aba0c3a4fa48f439e41c686e797ca7` |
+| `15_regex_nfa` | 386.20 ms | 313.28 ms | `RESULT=99806:12534607399846086761` |
+| `16_mt_mandelbrot` | 208.29 ms | 221.18 ms | `RESULT=6380124:1738002543:16431120539883852268` |
+| `17_mt_matmul` | 19.93 ms | 16.94 ms | `RESULT=2000000:148533203` |
+| `18_mt_raytrace` | 85.14 ms | 72.30 ms | `RESULT=39265129:48494499:61838188` |
+| `19_mt_blake3` | 25.00 ms | 27.85 ms | `RESULT=7e55f4b606e0aa92765d4bddc23eedee246c3007f5f09ea69c06433f806f1d2c:4276244280556121230` |
+| `20_mt_binary_trees` | 53.16 ms | 136.19 ms | `RESULT=262143:29185376:131071` |
 
 ## [0.2.1] - 2026-12-11
 

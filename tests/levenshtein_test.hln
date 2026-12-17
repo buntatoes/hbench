@@ -1,5 +1,8 @@
-# Unit tests for exact Levenshtein DP, tokenizer, 2D MDS, and MST.
+# Unit tests for exact Levenshtein DP/Myers, comment stripping, normalization, dataset, MDS, and MST.
 
+import "std/fs" as fs
+import "std/path" as path
+import "std/str" as str
 import "std/test" as test
 import "levenshtein" as lev
 
@@ -15,6 +18,11 @@ def test_levenshtein_bytes_basic() -> Void
   empty = ""
   test.assert_eq_u64(lev.levenshtein_bytes(empty.slice(0, 0), a.slice(0, a.len)).to_u64, 6, "empty->kitten")
   test.assert_eq_u64(lev.levenshtein_bytes(a.slice(0, a.len), a.slice(0, a.len)).to_u64, 0, "identical")
+
+  # Common prefix and suffix trimming checks
+  p1 = "prefix_abc_suffix"
+  p2 = "prefix_xyz_suffix"
+  test.assert_eq_u64(lev.levenshtein_bytes(p1.slice(0, p1.len), p2.slice(0, p2.len)).to_u64, 3, "prefix/suffix trim")
 
   # Multi-word (>64, >128, >256 bytes) Myers vs DP exact parity
   state: U64 = 0x123456789ABCDEF1
@@ -43,6 +51,34 @@ def test_levenshtein_bytes_basic() -> Void
   end
 end
 
+def test_levenshtein_bytes_large_multiword() -> Void
+  # Exercise 5..8 64-bit Myers words (>256..512 bytes) with asymmetric lengths
+  state: U64 = 0x9E3779B97F4A7C15
+  tc: I32 = 0
+  while tc < 12
+    na = (270 + (tc * 37) % 240).to_usize
+    nb = (290 + (tc * 53 + 19) % 240).to_usize
+    ba = Array[U8].new()
+    bb = Array[U8].new()
+    k: Usize = 0
+    while k < na
+      state = state * 6364136223846793005 + 1
+      ba.push(('a' + ((state >> 32) % 8).to_u8))
+      k += 1
+    end
+    k = 0
+    while k < nb
+      state = state * 6364136223846793005 + 1
+      bb.push(('a' + ((state >> 32) % 8).to_u8))
+      k += 1
+    end
+    got = lev.levenshtein_bytes(ba.as_slice, bb.as_slice).to_u64
+    exp = lev.levenshtein_bytes_dp(ba.as_slice, bb.as_slice).to_u64
+    test.assert_eq_u64(got, exp, "myers >256-byte multi-word parity")
+    tc += 1
+  end
+end
+
 def test_levenshtein_tokens_and_comments() -> Void
   interner = lev.TokenInterner.new()
   c_src = "// comment\nint x = 1 + 2;"
@@ -52,6 +88,59 @@ def test_levenshtein_tokens_and_comments() -> Void
   test.assert_eq_u64(c_toks.len.to_u64, 7, "c token count")
   test.assert_eq_u64(h_toks.len.to_u64, 5, "h token count")
   test.assert_eq_u64(lev.levenshtein_u32(c_toks.as_slice, h_toks.as_slice).to_u64, 2, "c vs h token distance")
+
+  # Verify identical and empty token slice edges
+  test.assert_eq_u64(lev.levenshtein_u32(h_toks.as_slice, h_toks.as_slice).to_u64, 0, "token self-distance")
+  empty_toks = Array[U32].new()
+  test.assert_eq_u64(lev.levenshtein_u32(empty_toks.as_slice, h_toks.as_slice).to_u64, 5, "empty token distance")
+end
+
+def test_strip_comments_all_languages() -> Void
+  c_out = lev.strip_comments("int a = 1; /* drop */ char *s = \"// keep\"; // drop\n", "c")
+  test.assert(str.contains(c_out, "\"// keep\""), "c preserves comment-like string")
+  test.assert(!str.contains(c_out, "drop"), "c strips line and block comments")
+
+  rs_out = lev.strip_comments("fn f<'a>(c: char) -> char { /* outer /* inner */ outer */ 'x' }", "rs")
+  test.assert(str.contains(rs_out, "<'a>"), "rs preserves lifetime")
+  test.assert(str.contains(rs_out, "'x'"), "rs preserves char literal")
+  test.assert(!str.contains(rs_out, "inner") and !str.contains(rs_out, "outer"), "rs strips nested block comment")
+
+  d_out = lev.strip_comments("auto s = `// keep`; /+ a /+ b +/ c +/ int y = 1;", "d")
+  test.assert(str.contains(d_out, "`// keep`"), "d preserves backtick raw string")
+  test.assert(!str.contains(d_out, "b"), "d strips nested /+ +/ comments")
+
+  go_out = lev.strip_comments("s := `/* keep */` // drop\n", "go")
+  test.assert(str.contains(go_out, "`/* keep */`"), "go preserves backtick raw string")
+  test.assert(!str.contains(go_out, "drop"), "go strips line comment")
+
+  cs_out = lev.strip_comments("var s = @\"a\"\"//keep\"; // drop\n", "cs")
+  test.assert(str.contains(cs_out, "//keep"), "cs preserves verbatim string")
+  test.assert(!str.contains(cs_out, "drop"), "cs strips line comment")
+
+  h_out = lev.strip_comments("s = \"# keep\" # drop\n", "h")
+  test.assert(str.contains(h_out, "\"# keep\""), "h preserves hash inside string")
+  test.assert(!str.contains(h_out, "drop"), "h strips hash comment")
+end
+
+def test_normalize_and_formatting() -> Void
+  norm = lev.normalize_newlines("a\r\nb\rc\n\n")
+  test.assert_eq_str(norm, "a\nb\nc", "normalize CRLF/CR and trim trailing newlines")
+
+  test.assert_eq_i64(lev.bench_number("06_sha256").to_i64, 6, "bench_number 06")
+  test.assert_eq_i64(lev.bench_number("20_mt_binary_trees").to_i64, 20, "bench_number 20")
+  test.assert_eq_i64(lev.bench_number("invalid").to_i64, 0, "bench_number invalid")
+
+  test.assert_eq_str(lev.metric_label(lev.metric_token), "Token Levenshtein", "metric label token")
+  test.assert_eq_str(lev.metric_label(lev.metric_norm_char), "Norm Char Levenshtein", "metric label norm")
+  test.assert_eq_str(lev.metric_label(lev.metric_raw_char), "Raw Char Levenshtein", "metric label raw")
+
+  test.assert_eq_str(lev.fmt_f3(0.1254), "0.125", "fmt_f3 positive")
+  test.assert_eq_str(lev.fmt_f3(-0.005), "-0.005", "fmt_f3 negative")
+  test.assert_eq_str(lev.fmt_f2(12.345), "12.35", "fmt_f2 rounding")
+  test.assert_eq_str(lev.fmt_f1(7.04), "7.0", "fmt_f1")
+  test.assert_eq_str(lev.fmt_pct1(0.456), "45.6%", "fmt_pct1")
+  test.assert_eq_str(lev.pad_right("hi", 5), "hi   ", "pad_right")
+  test.assert_eq_str(lev.pad_left("hi", 5), "   hi", "pad_left")
 end
 
 def test_mds_and_mst_properties() -> Void
@@ -75,4 +164,45 @@ def test_mds_and_mst_properties() -> Void
   test.assert(mds.var_exp > 0.9, "1D metric variance explained > 0.9")
   mst = lev.compute_mst(mat)
   test.assert_eq_i64(mst.count.to_i64, 7, "mst edge count for 8 nodes")
+end
+
+def test_dataset_and_scope_views() -> Void
+  root = lev.resolve_hbench_root("")
+  ds = lev.compute_dataset(root)
+  test.assert_eq_str(ds.error_msg, "", "dataset loads without error")
+  test.assert_eq_u64(ds.benchmarks.len.to_u64, 20, "all 20 benchmarks loaded")
+  test.assert_eq_i64(ds.total_files.to_i64, 160, "20x8 = 160 source files")
+  test.assert(ds.total_loc > 1000, "total_loc > 1000")
+
+  # All, ST, MT, and single-benchmark scope checks
+  scopes = [0, 1, 2, 3]
+  si: Usize = 0
+  while si < scopes.len
+    sv = ds.build_scope_view(scopes[si].to_i32, lev.metric_token)
+    test.assert_eq_i64(sv.mst.count.to_i64, 7, "scope mst has 7 edges")
+    test.assert(sv.min_dist <= sv.mean_dist and sv.mean_dist <= sv.max_dist, "scope min <= mean <= max")
+    test.assert(sv.mds.var_exp > 0.0, "scope MDS variance explained > 0")
+    i: Usize = 0
+    while i < lev.num_langs
+      test.assert(sv.mat[i * lev.num_langs + i] == 0.0, "diagonal distance is 0")
+      j = i + 1
+      while j < lev.num_langs
+        d_ij = sv.mat[i * lev.num_langs + j]
+        d_ji = sv.mat[j * lev.num_langs + i]
+        diff = d_ij - d_ji
+        if diff < 0.0
+          diff = -diff
+        end
+        test.assert(diff < 0.0000001, "distance matrix is symmetric")
+        j += 1
+      end
+      i += 1
+    end
+    si += 1
+  end
+
+  # Verify resolve_hbench_root also resolves explicit benchmarks/ subdir
+  bdir = path.join(root, "benchmarks")
+  test.assert_eq_str(lev.resolve_hbench_root(bdir), root, "resolve explicit benchmarks subdir")
+  test.assert(fs.is_dir(path.join(root, "benchmarks")), "resolved root has benchmarks dir")
 end

@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=hbench
+GenericName=Cross-Language Benchmark Explorer
+Comment=Levenshtein distance graph and cross-language benchmark viewer written in H
+TryExec=hlbench-gui
+Exec=hlbench-gui
+Icon=hbench
+Terminal=false
+Categories=Development;Profiling;
+Keywords=benchmark;levenshtein;compiler;h;
+StartupWMClass=hlbench-gui
+StartupNotify=true

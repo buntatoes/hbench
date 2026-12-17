@@ -8,6 +8,6 @@ entry = "src/main.hln"
 opt = 2
 
 [dependencies]
-hlgui = "../hllibs/hlgui"
-hlgraphics = "../hllibs/hlgraphics"
-hlwin = "../hllibs/hlwin"
+hlgui = { github = "buntatoes/hllibs", tag = "v0.4.2", subdir = "hlgui" }
+hlgraphics = { github = "buntatoes/hllibs", tag = "v0.4.2", subdir = "hlgraphics" }
+hlwin = { github = "buntatoes/hllibs", tag = "v0.4.2", subdir = "hlwin" }
