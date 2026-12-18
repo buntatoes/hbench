@@ -2,7 +2,7 @@
 
 All notable changes and recorded benchmark samples for `hbench` are documented in this file.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-18
 
 ### Added
 - Added **Alien** (`aln`, `alien --file bench.aln -O2 --out-elf ...`) as a 9th benchmark language across all 20 benchmarks ([`benchmarks/*/bench.aln`](benchmarks/01_sieve/bench.aln)), with exact `RESULT=` parity verified against C and H, wired into [`scripts/run.py`](scripts/run.py), [`src/runner.hln`](src/runner.hln), [`src/main.hln`](src/main.hln), [`src/levenshtein.hln`](src/levenshtein.hln) (9×9 matrix, `;` comment stripping and Lisp quote handling), [`src/gui.hln`](src/gui.hln), and the H/Python test suites.
