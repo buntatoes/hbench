@@ -1,0 +1,220 @@
+;; hbench 09_json_parse: generate 100k-record JSON array and parse with recursive descent
+
+;; Generation helpers store current write position as LE u32 at byte offset (cap - 4).
+(def- push-byte ((buf !u8-vec) (pos-off i64) (b i64)) -> !u8-vec
+  (let* ((p (u8-vec-u32-at buf pos-off))
+         ((b1 !u8-vec) (u8-vec-set buf p b)))
+    (u8-vec-set-u32 b1 pos-off (fx+ p 1))))
+
+(def- append-str-loop ((buf !u8-vec) (p i64) (s str) (i i64) (n i64)) -> !u8-vec
+  (if (fx>= i n)
+    buf
+    (let (((b1 !u8-vec) (u8-vec-set buf (fx+ p i) (char-code-at s i))))
+      (append-str-loop b1 p s (fx+ i 1) n))))
+
+(def- append-str ((buf !u8-vec) (pos-off i64) (s str)) -> !u8-vec
+  (let* ((p (u8-vec-u32-at buf pos-off))
+         (n (len s))
+         ((b1 !u8-vec) (append-str-loop buf p s 0 n)))
+    (u8-vec-set-u32 b1 pos-off (fx+ p n))))
+
+(def- count-digits ((v i64) (n i64)) -> i64
+  (if (fx< v 10)
+    (fx+ n 1)
+    (count-digits (fx/ v 10) (fx+ n 1))))
+
+(def- write-digits-rev ((buf !u8-vec) (idx i64) (v i64)) -> !u8-vec
+  (let (((b1 !u8-vec) (u8-vec-set buf idx (fx+ 48 (fxmod v 10)))))
+    (if (fx< v 10)
+      b1
+      (write-digits-rev b1 (fx- idx 1) (fx/ v 10)))))
+
+(def- append-i64 ((buf !u8-vec) (pos-off i64) (v-in i64)) -> !u8-vec
+  (let* (((b1 !u8-vec) (if (fx< v-in 0) (push-byte buf pos-off 45) buf))
+         (v (if (fx< v-in 0) (fx- 0 v-in) v-in))
+         (p (u8-vec-u32-at b1 pos-off))
+         (nd (count-digits v 0))
+         ((b2 !u8-vec) (write-digits-rev b1 (fx- (fx+ p nd) 1) v)))
+    (u8-vec-set-u32 b2 pos-off (fx+ p nd))))
+
+(def- gen-records ((buf !u8-vec) (pos-off i64) (i i64) (count i64)) -> !u8-vec
+  (if (fx>= i count)
+    buf
+    (let* (((b1 !u8-vec) (if (fx> i 0) (push-byte buf pos-off 44) buf))
+           ((b2 !u8-vec) (append-str b1 pos-off "{\"id\":"))
+           ((b3 !u8-vec) (append-i64 b2 pos-off i))
+           ((b4 !u8-vec) (if (fx= (fxmod i 3) 0)
+                           (append-str b3 pos-off ",\"active\":false,\"score\":")
+                           (append-str b3 pos-off ",\"active\":true,\"score\":")))
+           ((b5 !u8-vec) (append-i64 b4 pos-off (fxmod (fx* i 17) 1000)))
+           ((b6 !u8-vec) (push-byte b5 pos-off 46))
+           (frac (fxmod (fx* i 31) 100))
+           ((b7 !u8-vec) (if (fx< frac 10) (push-byte b6 pos-off 48) b6))
+           ((b8 !u8-vec) (append-i64 b7 pos-off frac))
+           ((b9 !u8-vec) (if (fx= (fxand i 1) 0)
+                           (append-str b8 pos-off ",\"tags\":[\"alpha\",")
+                           (append-str b8 pos-off ",\"tags\":[\"gamma\",")))
+           ((b10 !u8-vec) (if (fx= (fxand i 2) 0)
+                            (append-str b9 pos-off "\"beta\"],\"meta\":{\"x\":")
+                            (append-str b9 pos-off "\"delta\"],\"meta\":{\"x\":")))
+           ((b11 !u8-vec) (append-i64 b10 pos-off (fxmod (fx* i 13) 500)))
+           ((b12 !u8-vec) (append-str b11 pos-off ",\"y\":"))
+           ((b13 !u8-vec) (append-i64 b12 pos-off (fx- 0 (fxmod (fx* i 7) 500))))
+           ((b14 !u8-vec) (append-str b13 pos-off "}}")))
+      (gen-records b14 pos-off (fx+ i 1) count))))
+
+;; Parser state in 6-element !i64-vec st:
+;;   st[0]=pos, st[1]=obj_count, st[2]=str_bytes, st[3]=int_sum, st[4]=dec_sum, st[5]=true_count
+
+(def- skip-ws-loop ((buf u8-vec) (n i64) (pos i64)) -> i64
+  (if (fx>= pos n)
+    pos
+    (let ((c (u8-vec-ref buf pos)))
+      (if (or (fx= c 32) (or (fx= c 10) (or (fx= c 13) (fx= c 9))))
+        (skip-ws-loop buf n (fx+ pos 1))
+        pos))))
+
+(def- skip-ws ((buf u8-vec) (n i64) (st !i64-vec)) -> !i64-vec
+  (i64-vec-set st 0 (skip-ws-loop buf n (i64-vec-ref st 0))))
+
+(def- parse-str-loop ((buf u8-vec) (n i64) (pos i64) (sbytes i64)) -> (values i64 i64)
+  (if (fx>= pos n)
+    (values pos sbytes)
+    (let ((c (u8-vec-ref buf pos))
+          (np (fx+ pos 1)))
+      (if (fx= c 34)
+        (values np sbytes)
+        (if (and (fx= c 92) (fx< np n))
+          (parse-str-loop buf n (fx+ np 1) (fx+ sbytes 1))
+          (parse-str-loop buf n np (fx+ sbytes 1)))))))
+
+(def- parse-string ((buf u8-vec) (n i64) (st !i64-vec)) -> !i64-vec
+  (bind (np nb) (parse-str-loop buf n (fx+ (i64-vec-ref st 0) 1) (i64-vec-ref st 2))
+    (let (((s1 !i64-vec) (i64-vec-set st 0 np)))
+      (i64-vec-set s1 2 nb))))
+
+(def- parse-int-digits ((buf u8-vec) (n i64) (pos i64) (iv i64)) -> (values i64 i64)
+  (if (fx>= pos n)
+    (values pos iv)
+    (let ((c (u8-vec-ref buf pos)))
+      (if (and (fx>= c 48) (fx<= c 57))
+        (parse-int-digits buf n (fx+ pos 1) (fx+ (fx* iv 10) (fx- c 48)))
+        (values pos iv)))))
+
+(def- parse-frac-digits ((buf u8-vec) (n i64) (pos i64) (frac i64) (digits i64)) -> (values i64 i64 i64)
+  (if (fx>= pos n)
+    (values pos frac digits)
+    (let ((c (u8-vec-ref buf pos)))
+      (if (and (fx>= c 48) (fx<= c 57))
+        (if (fx< digits 2)
+          (parse-frac-digits buf n (fx+ pos 1) (fx+ (fx* frac 10) (fx- c 48)) (fx+ digits 1))
+          (parse-frac-digits buf n (fx+ pos 1) frac digits))
+        (values pos frac digits)))))
+
+(def- pad-frac ((frac i64) (digits i64)) -> i64
+  (if (fx>= digits 2)
+    frac
+    (pad-frac (fx* frac 10) (fx+ digits 1))))
+
+(def- parse-number ((buf u8-vec) (n i64) (st !i64-vec)) -> !i64-vec
+  (let* ((p0 (i64-vec-ref st 0))
+         (neg (and (fx< p0 n) (fx= (u8-vec-ref buf p0) 45)))
+         (sign (if neg -1 1))
+         (p1 (if neg (fx+ p0 1) p0)))
+    (bind (p2 iv) (parse-int-digits buf n p1 0)
+      (if (and (fx< p2 n) (fx= (u8-vec-ref buf p2) 46))
+        (bind (p3 frac digits) (parse-frac-digits buf n (fx+ p2 1) 0 0)
+          (let* ((f2 (pad-frac frac digits))
+                 (val (fx* sign (fx+ (fx* iv 100) f2)))
+                 ((s1 !i64-vec) (i64-vec-set st 0 p3)))
+            (i64-vec-set s1 4 (fx+ (i64-vec-ref s1 4) val))))
+        (let (((s1 !i64-vec) (i64-vec-set st 0 p2)))
+          (i64-vec-set s1 3 (fx+ (i64-vec-ref s1 3) (fx* sign iv))))))))
+
+(def- parse-obj-loop ((buf u8-vec) (n i64) (st !i64-vec)) -> !i64-vec
+  (if (fx>= (i64-vec-ref st 0) n)
+    st
+    (let* (((s1 !i64-vec) (skip-ws buf n st))
+           ((s2 !i64-vec) (parse-string buf n s1))
+           ((s3 !i64-vec) (skip-ws buf n s2))
+           (p (i64-vec-ref s3 0))
+           ((s4 !i64-vec) (if (and (fx< p n) (fx= (u8-vec-ref buf p) 58))
+                            (i64-vec-set s3 0 (fx+ p 1))
+                            s3))
+           ((s5 !i64-vec) (parse-value buf n s4))
+           ((s6 !i64-vec) (skip-ws buf n s5))
+           (p2 (i64-vec-ref s6 0)))
+      (if (and (fx< p2 n) (fx= (u8-vec-ref buf p2) 44))
+        (parse-obj-loop buf n (i64-vec-set s6 0 (fx+ p2 1)))
+        (if (and (fx< p2 n) (fx= (u8-vec-ref buf p2) 125))
+          (i64-vec-set s6 0 (fx+ p2 1))
+          s6)))))
+
+(def- parse-object ((buf u8-vec) (n i64) (st !i64-vec)) -> !i64-vec
+  (let* (((s1 !i64-vec) (i64-vec-set st 1 (fx+ (i64-vec-ref st 1) 1)))
+         ((s2 !i64-vec) (i64-vec-set s1 0 (fx+ (i64-vec-ref s1 0) 1)))
+         ((s3 !i64-vec) (skip-ws buf n s2))
+         (p (i64-vec-ref s3 0)))
+    (if (and (fx< p n) (fx= (u8-vec-ref buf p) 125))
+      (i64-vec-set s3 0 (fx+ p 1))
+      (parse-obj-loop buf n s3))))
+
+(def- parse-arr-loop ((buf u8-vec) (n i64) (st !i64-vec)) -> !i64-vec
+  (if (fx>= (i64-vec-ref st 0) n)
+    st
+    (let* (((s1 !i64-vec) (parse-value buf n st))
+           ((s2 !i64-vec) (skip-ws buf n s1))
+           (p (i64-vec-ref s2 0)))
+      (if (and (fx< p n) (fx= (u8-vec-ref buf p) 44))
+        (parse-arr-loop buf n (i64-vec-set s2 0 (fx+ p 1)))
+        (if (and (fx< p n) (fx= (u8-vec-ref buf p) 93))
+          (i64-vec-set s2 0 (fx+ p 1))
+          s2)))))
+
+(def- parse-array ((buf u8-vec) (n i64) (st !i64-vec)) -> !i64-vec
+  (let* (((s1 !i64-vec) (i64-vec-set st 0 (fx+ (i64-vec-ref st 0) 1)))
+         ((s2 !i64-vec) (skip-ws buf n s1))
+         (p (i64-vec-ref s2 0)))
+    (if (and (fx< p n) (fx= (u8-vec-ref buf p) 93))
+      (i64-vec-set s2 0 (fx+ p 1))
+      (parse-arr-loop buf n s2))))
+
+(def- parse-value ((buf u8-vec) (n i64) (st !i64-vec)) -> !i64-vec
+  (let* (((s1 !i64-vec) (skip-ws buf n st))
+         (p (i64-vec-ref s1 0)))
+    (if (fx>= p n)
+      s1
+      (let ((c (u8-vec-ref buf p)))
+        (if (fx= c 123)
+          (parse-object buf n s1)
+          (if (fx= c 91)
+            (parse-array buf n s1)
+            (if (fx= c 34)
+              (parse-string buf n s1)
+              (if (fx= c 116)
+                (let (((s2 !i64-vec) (i64-vec-set s1 5 (fx+ (i64-vec-ref s1 5) 1))))
+                  (i64-vec-set s2 0 (fx+ p 4)))
+                (if (fx= c 102)
+                  (i64-vec-set s1 0 (fx+ p 5))
+                  (if (fx= c 110)
+                    (i64-vec-set s1 0 (fx+ p 4))
+                    (parse-number buf n s1)))))))))))
+
+(def xa-cli-main () -> i64 !io
+  (let* ((count 100000)
+         (cap (fx+ (fx* count 128) 68))
+         (pos-off (fx- cap 4))
+         ((b0 !u8-vec) (u8-vec-make cap 0))
+         ((b1 !u8-vec) (push-byte b0 pos-off 91))
+         ((b2 !u8-vec) (gen-records b1 pos-off 0 count))
+         (buf (push-byte b2 pos-off 93))
+         (json-len (u8-vec-u32-at buf pos-off))
+         ((st0 !i64-vec) (i64-vec-make 6 0))
+         (st (parse-value buf json-len st0)))
+    (print (cat "RESULT="
+                (str (i64-vec-ref st 1)) ":"
+                (str (i64-vec-ref st 2)) ":"
+                (str (i64-vec-ref st 3)) ":"
+                (str (i64-vec-ref st 4)) ":"
+                (str (i64-vec-ref st 5))))
+    0))

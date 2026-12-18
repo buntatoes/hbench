@@ -1,0 +1,54 @@
+;; hbench 16_mt_mandelbrot: 4096x4096 Mandelbrot, 256 max_iter, 16 parallel workers via pmap-vec
+
+(def- mandel-iter ((cr f64) (ci f64) (zr f64) (zi f64) (iter i64)) -> i64
+  (if (fx>= iter 256)
+    iter
+    (let ((zr2 (f64* zr zr))
+          (zi2 (f64* zi zi)))
+      (if (f64> (f64+ zr2 zi2) 4.0)
+        iter
+        (mandel-iter cr ci (f64+ (f64- zr2 zi2) cr) (f64+ (f64* (f64* 2.0 zr) zi) ci) (fx+ iter 1))))))
+
+(def- mandel-x ((x i64) (ci f64) (inv-w f64) (byte-acc i64)
+                (row-buf !u8-vec) (inside i64) (iters i64) (rh int))
+  -> (values i64 i64 int)
+  (if (fx>= x 4096)
+    (values inside iters rh)
+    (let* ((cr (f64- (f64* (f64 x) inv-w) 1.5))
+           (it (mandel-iter cr ci 0.0 0.0 0))
+           (niters (fx+ iters it))
+           (hit (if (fx= it 256) 1 0))
+           (ninside (fx+ inside hit))
+           (bacc (fxor (fxshl byte-acc 1) hit)))
+      (if (fx= (fxand x 7) 7)
+        (let* (((rb1 !u8-vec) (u8-vec-set row-buf (fxshr x 3) bacc))
+               (nrh (u64* (u64-xor rh (u64 bacc)) 1099511628211)))
+          (mandel-x (fx+ x 1) ci inv-w 0 rb1 ninside niters nrh))
+        (mandel-x (fx+ x 1) ci inv-w bacc row-buf ninside niters rh)))))
+
+(def- mandel-worker-loop ((y i64) (inv-w f64) (inv-h f64) (inside i64) (iters i64) (xhash int)) -> (vec any)
+  (if (fx>= y 4096)
+    (vec inside iters xhash)
+    (let* ((ci (f64- (f64* (f64 y) inv-h) 1.0))
+           (rh0 (u64-xor (u64 14695981039346656037) (u64* (u64 (fx+ y 1)) 11400714819323198485)))
+           ((rb !u8-vec) (u8-vec-make 512 0)))
+      (bind (ninside niters rh) (mandel-x 0 ci inv-w 0 rb inside iters rh0)
+        (mandel-worker-loop (fx+ y 16) inv-w inv-h ninside niters (u64-xor xhash rh))))))
+
+(def- mandel-worker ((tid i64)) -> (vec any)
+  (mandel-worker-loop tid (f64/ 2.0 4096.0) (f64/ 2.0 4096.0) 0 0 (u64 0)))
+
+(def- reduce-workers ((outs (vec any)) (i i64) (inside i64) (iters i64) (xhash int)) -> (values i64 i64 int)
+  (if (fx>= i 16)
+    (values inside iters xhash)
+    (let* ((w (at outs i))
+           (wi (at w 0))
+           (wt (at w 1))
+           (wh (at w 2)))
+      (reduce-workers outs (fx+ i 1) (fx+ inside wi) (fx+ iters wt) (u64-xor xhash wh)))))
+
+(def xa-cli-main () -> i64 !io
+  (let ((outs (pmap-vec mandel-worker #(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15))))
+    (bind (inside iters xhash) (reduce-workers outs 0 0 0 (u64 0))
+      (print (cat "RESULT=" (str inside) ":" (str iters) ":" (str xhash)))
+      0)))

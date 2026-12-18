@@ -1,0 +1,60 @@
+;; 2048x2048 Mandelbrot fractal (max_iter = 256) + FNV-1a 64-bit checksum
+
+(def- mandel-iter ((zr f64) (zi f64) (cr f64) (ci f64) (iter i64) (max-iter i64)) -> i64
+  (if (fx>= iter max-iter)
+    iter
+    (let* ((zr2 (f64* zr zr))
+           (zi2 (f64* zi zi)))
+      (if (f64> (f64+ zr2 zi2) 4.0)
+        iter
+        (mandel-iter (f64+ (f64- zr2 zi2) cr)
+                     (f64+ (f64* (f64* 2.0 zr) zi) ci)
+                     cr ci (fx+ iter 1) max-iter)))))
+
+(def- mandel-x ((img !u8-vec) (x i64) (w i64) (max-iter i64)
+                (inv-w f64) (ci f64) (row-off i64) (byte-acc i64)) -> !u8-vec
+  (if (fx>= x w)
+    img
+    (let* ((cr (f64- (f64* (f64 x) inv-w) 1.5))
+           (it (mandel-iter 0.0 0.0 cr ci 0 max-iter))
+           (ba0 (fxand (fxshl byte-acc 1) 255))
+           (ba (if (fx= it max-iter) (fxor ba0 1) ba0)))
+      (if (fx= (fxand x 7) 7)
+        (let (((img1 !u8-vec) (u8-vec-set img (fx+ row-off (fxshr x 3)) ba)))
+          (mandel-x img1 (fx+ x 1) w max-iter inv-w ci row-off 0))
+        (mandel-x img (fx+ x 1) w max-iter inv-w ci row-off ba)))))
+
+(def- mandel-y ((img !u8-vec) (y i64) (w i64) (h i64) (max-iter i64)
+                (row-bytes i64) (inv-w f64) (inv-h f64)) -> !u8-vec
+  (if (fx>= y h)
+    img
+    (let* ((ci (f64- (f64* (f64 y) inv-h) 1.0))
+           ((img1 !u8-vec) (mandel-x img 0 w max-iter inv-w ci (fx* y row-bytes) 0)))
+      (mandel-y img1 (fx+ y 1) w h max-iter row-bytes inv-w inv-h))))
+
+(def- popcnt8 ((b i64)) -> i64
+  (let* ((x1 (fx- b (fxand (fxshr b 1) 85)))
+         (x2 (fx+ (fxand x1 51) (fxand (fxshr x1 2) 51))))
+    (fxand (fx+ x2 (fxshr x2 4)) 15)))
+
+(def- hash-and-count ((img u8-vec) (i i64) (total i64) (inside i64) (h int)) -> (values i64 int)
+  (if (fx>= i total)
+    (values inside h)
+    (let ((b (u8-vec-ref img i)))
+      (hash-and-count img (fx+ i 1) total
+                      (fx+ inside (popcnt8 b))
+                      (u64* (u64-xor h b) 1099511628211)))))
+
+(def xa-cli-main () -> i64 !io
+  (let* ((w 2048)
+         (h 2048)
+         (max-iter 256)
+         (row-bytes (fxshr w 3))
+         (total (fx* row-bytes h))
+         (inv-w (f64/ 2.0 (f64 w)))
+         (inv-h (f64/ 2.0 (f64 h)))
+         ((img0 !u8-vec) (u8-vec-make total 0))
+         (img (mandel-y img0 0 w h max-iter row-bytes inv-w inv-h)))
+    (bind (inside hash) (hash-and-count img 0 total 0 14695981039346656037)
+      (print (cat "RESULT=" (str inside) ":" (str hash)))
+      0)))

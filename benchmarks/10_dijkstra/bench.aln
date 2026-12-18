@@ -1,0 +1,123 @@
+;; hbench 10_dijkstra: Dijkstra shortest paths on 200k-node deg-6 SplitMix64 graph, 3 sources (0..2)
+
+(def- int->fx ((x any)) -> i64 x)
+
+(def- splitmix64-step ((state int)) -> (values int int)
+  (let* ((s (u64+ state 11400714819323198485))
+         (z (u64* (u64-xor s (u64-shr s 30)) 13787848793156543929))
+         (z (u64* (u64-xor z (u64-shr z 27)) 10723151780598845931))
+         (r (u64-xor z (u64-shr z 31))))
+    (values s r)))
+
+;; Pack (to, wt) into single i32: (to << 10) | wt (to < 200000 < 2^18, wt <= 997 < 2^10)
+(def- gen-graph ((edges !i32-vec) (u i64) (k i64) (rng int)) -> !i32-vec
+  (if (fx>= u 200000)
+    edges
+    (if (fx= k 0)
+      (let ((base (fx* u 6))
+            (next-u (if (fx< (fx+ u 1) 200000) (fx+ u 1) 0)))
+        (bind (rng1 r0) (splitmix64-step rng)
+          (let* ((w0 (fx+ (int->fx (u64-rem r0 (u64 997))) 1))
+                 ((e1 !i32-vec) (i32-vec-set edges base (fxor (fxshl next-u 10) w0))))
+            (gen-graph e1 u 1 rng1))))
+      (if (fx>= k 6)
+        (gen-graph edges (fx+ u 1) 0 rng)
+        (bind (rng1 r1) (splitmix64-step rng)
+          (bind (rng2 r2) (splitmix64-step rng1)
+            (let* ((to (int->fx (u64-rem r1 (u64 200000))))
+                   (wt (fx+ (int->fx (u64-rem r2 (u64 997))) 1))
+                   ((e1 !i32-vec) (i32-vec-set edges (fx+ (fx* u 6) k) (fxor (fxshl to 10) wt))))
+              (gen-graph e1 u (fx+ k 1) rng2))))))))
+
+;; Binary min-heap packed as item = (dist << 20) | node in !i64-vec
+(def- heap-sift-up ((heap !i64-vec) (i i64) (item i64)) -> !i64-vec
+  (if (fx<= i 0)
+    (i64-vec-set heap 0 item)
+    (let* ((p (fxshr (fx- i 1) 1))
+           (pv (i64-vec-ref heap p)))
+      (if (fx<= pv item)
+        (i64-vec-set heap i item)
+        (let (((h1 !i64-vec) (i64-vec-set heap i pv)))
+          (heap-sift-up h1 p item))))))
+
+(def- copy-i64-vec ((dst !i64-vec) (src &i64-vec) (i i64) (n i64)) -> !i64-vec
+  (if (fx>= i n)
+    dst
+    (let (((d1 !i64-vec) (i64-vec-set dst i (i64-vec-ref src i))))
+      (copy-i64-vec d1 src (fx+ i 1) n))))
+
+(def- heap-push ((heap !i64-vec) (hlen i64) (item i64)) -> !i64-vec
+  (let* ((cap (i64-vec-len heap))
+         ((h1 !i64-vec) (if (fx>= hlen cap)
+                          (let (((fresh !i64-vec) (i64-vec-make (fx* cap 2) 0)))
+                            (copy-i64-vec fresh heap 0 hlen))
+                          heap)))
+    (heap-sift-up h1 hlen item)))
+
+(def- heap-sift-down ((heap !i64-vec) (n i64) (i i64) (last i64)) -> !i64-vec
+  (let ((l (fx+ (fxshl i 1) 1)))
+    (if (fx>= l n)
+      (i64-vec-set heap i last)
+      (let* ((r (fx+ l 1))
+             (lv (i64-vec-ref heap l))
+             (c (if (and (fx< r n) (fx< (i64-vec-ref heap r) lv)) r l))
+             (cv (i64-vec-ref heap c)))
+        (if (fx<= last cv)
+          (i64-vec-set heap i last)
+          (let (((h1 !i64-vec) (i64-vec-set heap i cv)))
+            (heap-sift-down h1 n c last)))))))
+
+(def- dijkstra-relax ((dist !i64-vec) (heap !i64-vec) (hlen i64)
+                      (edges i32-vec) (base i64) (k i64) (cur-d i64)) -> !i64-vec
+  (if (fx>= k 6)
+    (dijkstra-loop dist heap hlen edges)
+    (let* ((packed (i32-vec-ref edges (fx+ base k)))
+           (v (fxshr packed 10))
+           (w (fxand packed 1023))
+           (nd (fx+ cur-d w)))
+      (if (fx< nd (i64-vec-ref dist v))
+        (let* (((d1 !i64-vec) (i64-vec-set dist v nd))
+               (item (fxor (fxshl nd 20) v))
+               ((h1 !i64-vec) (heap-push heap hlen item)))
+          (dijkstra-relax d1 h1 (fx+ hlen 1) edges base (fx+ k 1) cur-d))
+        (dijkstra-relax dist heap hlen edges base (fx+ k 1) cur-d)))))
+
+(def- dijkstra-loop ((dist !i64-vec) (heap !i64-vec) (hlen i64) (edges i32-vec)) -> !i64-vec
+  (if (fx<= hlen 0)
+    dist
+    (let* ((top (i64-vec-ref heap 0))
+           (nhlen (fx- hlen 1))
+           (last (i64-vec-ref heap nhlen))
+           ((h1 !i64-vec) (if (fx> nhlen 0)
+                            (heap-sift-down heap nhlen 0 last)
+                            heap))
+           (cur-d (fxshr top 20))
+           (cur-u (fxand top 1048575)))
+      (if (fx> cur-d (i64-vec-ref dist cur-u))
+        (dijkstra-loop dist h1 nhlen edges)
+        (dijkstra-relax dist h1 nhlen edges (fx* cur-u 6) 0 cur-d)))))
+
+(def- sum-dist ((dist i64-vec) (i i64) (n i64) (chk i64) (mx i64)) -> (values i64 i64)
+  (if (fx>= i n)
+    (values chk mx)
+    (let ((d (i64-vec-ref dist i)))
+      (sum-dist dist (fx+ i 1) n (fx+ chk d) (if (fx> d mx) d mx)))))
+
+(def- run-sources ((edges i32-vec) (src i64) (chk i64) (mx i64)) -> (values i64 i64)
+  (if (fx>= src 3)
+    (values chk mx)
+    (let* ((inf 1000000000000000)
+           ((d0 !i64-vec) (i64-vec-make 200000 inf))
+           ((d1 !i64-vec) (i64-vec-set d0 src 0))
+           ((h0 !i64-vec) (i64-vec-make 1024 0))
+           ((h1 !i64-vec) (i64-vec-set h0 0 src))
+           (dist (dijkstra-loop d1 h1 1 edges)))
+      (bind (chk2 mx2) (sum-dist dist 0 200000 chk mx)
+        (run-sources edges (fx+ src 1) chk2 mx2)))))
+
+(def xa-cli-main () -> i64 !io
+  (let* (((e0 !i32-vec) (i32-vec-make 1200000 0))
+         (edges (gen-graph e0 0 0 (u64 1311768467463790320))))
+    (bind (chk mx) (run-sources edges 0 0 0)
+      (print (cat "RESULT=" (str chk) " " (str mx)))
+      0)))

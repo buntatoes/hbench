@@ -1,0 +1,34 @@
+;; hbench 08_binary_trees: binary trees allocation & traversal (depths 4..16 + stretch 17 + long-lived 16)
+
+(def- make-tree ((depth i64)) -> any
+  (if (fx> depth 0)
+    (cons (make-tree (fx- depth 1)) (make-tree (fx- depth 1)))
+    (cons nil nil)))
+
+(def- check-tree ((n any)) -> i64
+  (let ((l (car n)))
+    (if (not l)
+      1
+      (fx+ 1 (fx+ (check-tree l) (check-tree (cdr n)))))))
+
+(def- run-iters ((i i64) (iters i64) (depth i64) (acc i64)) -> i64
+  (if (fx>= i iters)
+    acc
+    (run-iters (fx+ i 1) iters depth (fx+ acc (check-tree (make-tree depth))))))
+
+(def- run-depths ((depth i64) (min-d i64) (max-d i64) (total i64)) -> i64
+  (if (fx> depth max-d)
+    total
+    (let* ((iters (fxshl 1 (fx+ (fx- max-d depth) min-d)))
+           (chk (run-iters 0 iters depth 0)))
+      (run-depths (fx+ depth 2) min-d max-d (fx+ total chk)))))
+
+(def xa-cli-main () -> i64 !io
+  (let* ((min-d 4)
+         (max-d 16)
+         (stretch-chk (check-tree (make-tree (fx+ max-d 1))))
+         (long-lived (make-tree max-d))
+         (total-chk (run-depths min-d min-d max-d 0))
+         (long-chk (check-tree long-lived)))
+    (print (cat "RESULT=" (str stretch-chk) ":" (str total-chk) ":" (str long-chk)))
+    0))

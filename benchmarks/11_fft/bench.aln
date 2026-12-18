@@ -1,0 +1,141 @@
+;; hbench 11_fft: in-place radix-2 Cooley-Tukey 1D FFT (N=262144, 12 passes)
+;; Complex array stored interleaved in !f64-vec buf of length 2*N: re[i] = buf[2*i], im[i] = buf[2*i+1]
+
+;; High-precision cos/sin for x in [-pi, 0] (accurate to < 1 ULP in IEEE-754 f64)
+(def- cos-small ((x f64)) -> f64
+  (let* ((x2 (f64* x x))
+         (r (f64+ 1.0 (f64* x2 (f64/ -1.0 380.0))))
+         (r (f64+ 1.0 (f64* (f64/ (f64- 0.0 x2) 306.0) r)))
+         (r (f64+ 1.0 (f64* (f64/ (f64- 0.0 x2) 240.0) r)))
+         (r (f64+ 1.0 (f64* (f64/ (f64- 0.0 x2) 182.0) r)))
+         (r (f64+ 1.0 (f64* (f64/ (f64- 0.0 x2) 132.0) r)))
+         (r (f64+ 1.0 (f64* (f64/ (f64- 0.0 x2) 90.0) r)))
+         (r (f64+ 1.0 (f64* (f64/ (f64- 0.0 x2) 56.0) r)))
+         (r (f64+ 1.0 (f64* (f64/ (f64- 0.0 x2) 30.0) r)))
+         (r (f64+ 1.0 (f64* (f64/ (f64- 0.0 x2) 12.0) r))))
+    (f64+ 1.0 (f64* (f64/ (f64- 0.0 x2) 2.0) r))))
+
+(def- sin-small ((x f64)) -> f64
+  (let* ((x2 (f64* x x))
+         (r (f64+ 1.0 (f64* x2 (f64/ -1.0 420.0))))
+         (r (f64+ 1.0 (f64* (f64/ (f64- 0.0 x2) 342.0) r)))
+         (r (f64+ 1.0 (f64* (f64/ (f64- 0.0 x2) 272.0) r)))
+         (r (f64+ 1.0 (f64* (f64/ (f64- 0.0 x2) 210.0) r)))
+         (r (f64+ 1.0 (f64* (f64/ (f64- 0.0 x2) 156.0) r)))
+         (r (f64+ 1.0 (f64* (f64/ (f64- 0.0 x2) 110.0) r)))
+         (r (f64+ 1.0 (f64* (f64/ (f64- 0.0 x2) 72.0) r)))
+         (r (f64+ 1.0 (f64* (f64/ (f64- 0.0 x2) 42.0) r)))
+         (r (f64+ 1.0 (f64* (f64/ (f64- 0.0 x2) 20.0) r))))
+    (f64* x (f64+ 1.0 (f64* (f64/ (f64- 0.0 x2) 6.0) r)))))
+
+(def- my-cos ((x f64)) -> f64
+  (let ((pi 3.14159265358979323846))
+    (if (f64< x -1.5707963267948966)
+      (f64- 0.0 (cos-small (f64+ x pi)))
+      (cos-small x))))
+
+(def- my-sin ((x f64)) -> f64
+  (let ((pi 3.14159265358979323846))
+    (if (f64< x -1.5707963267948966)
+      (f64- 0.0 (sin-small (f64+ x pi)))
+      (sin-small x))))
+
+(def- rev-step ((j i64) (bit i64)) -> i64
+  (if (fx= (fxand j bit) 0)
+    (fxxor j bit)
+    (rev-step (fxxor j bit) (fxshr bit 1))))
+
+(def- bit-reverse ((buf !f64-vec) (i i64) (j i64) (n i64)) -> !f64-vec
+  (if (fx>= i n)
+    buf
+    (let ((j1 (rev-step j (fxshr n 1))))
+      (if (fx< i j1)
+        (let* ((ii (fxshl i 1))
+               (jj (fxshl j1 1))
+               (tr (f64-vec-ref buf ii))
+               (ti (f64-vec-ref buf (fx+ ii 1)))
+               (jr (f64-vec-ref buf jj))
+               (ji (f64-vec-ref buf (fx+ jj 1)))
+               ((b1 !f64-vec) (f64-vec-set buf ii jr))
+               ((b2 !f64-vec) (f64-vec-set b1 (fx+ ii 1) ji))
+               ((b3 !f64-vec) (f64-vec-set b2 jj tr))
+               ((b4 !f64-vec) (f64-vec-set b3 (fx+ jj 1) ti)))
+          (bit-reverse b4 (fx+ i 1) j1 n))
+        (bit-reverse buf (fx+ i 1) j1 n)))))
+
+(def- butterfly-k ((buf !f64-vec) (i i64) (k i64) (half i64)
+                   (wr f64) (wi f64) (wlen-r f64) (wlen-i f64)) -> !f64-vec
+  (if (fx>= k half)
+    buf
+    (let* ((u (fxshl (fx+ i k) 1))
+           (v (fxshl (fx+ (fx+ i k) half) 1))
+           (rv (f64-vec-ref buf v))
+           (iv (f64-vec-ref buf (fx+ v 1)))
+           (vr (f64- (f64* rv wr) (f64* iv wi)))
+           (vi (f64+ (f64* rv wi) (f64* iv wr)))
+           (ur (f64-vec-ref buf u))
+           (ui (f64-vec-ref buf (fx+ u 1)))
+           ((b1 !f64-vec) (f64-vec-set buf u (f64+ ur vr)))
+           ((b2 !f64-vec) (f64-vec-set b1 (fx+ u 1) (f64+ ui vi)))
+           ((b3 !f64-vec) (f64-vec-set b2 v (f64- ur vr)))
+           ((b4 !f64-vec) (f64-vec-set b3 (fx+ v 1) (f64- ui vi)))
+           (nwr (f64- (f64* wr wlen-r) (f64* wi wlen-i)))
+           (nwi (f64+ (f64* wr wlen-i) (f64* wi wlen-r))))
+      (butterfly-k b4 i (fx+ k 1) half nwr nwi wlen-r wlen-i))))
+
+(def- butterfly-i ((buf !f64-vec) (i i64) (n i64) (flen i64) (half i64)
+                   (wlen-r f64) (wlen-i f64)) -> !f64-vec
+  (if (fx>= i n)
+    buf
+    (let (((b1 !f64-vec) (butterfly-k buf i 0 half 1.0 0.0 wlen-r wlen-i)))
+      (butterfly-i b1 (fx+ i flen) n flen half wlen-r wlen-i))))
+
+(def- fft-stages ((buf !f64-vec) (flen i64) (n i64)) -> !f64-vec
+  (if (fx> flen n)
+    buf
+    (let* ((half (fxshr flen 1))
+           (ang (f64/ -6.28318530717958647692 (f64 flen)))
+           (wlen-r (my-cos ang))
+           (wlen-i (my-sin ang))
+           ((b1 !f64-vec) (butterfly-i buf 0 n flen half wlen-r wlen-i)))
+      (fft-stages b1 (fxshl flen 1) n))))
+
+(def- init-pass ((buf !f64-vec) (i i64) (n i64) (p i64)) -> !f64-vec
+  (if (fx>= i n)
+    buf
+    (let* ((v1 (fxand (fx+ (fx+ (fx* i 73) (fx* p 31)) 19) 1023))
+           (v2 (fxand (fx+ (fx+ (fx* i 19) (fx* p 97)) 7) 1023))
+           (re (f64/ (f64- (f64 v1) 512.0) 512.0))
+           (im (f64/ (f64- (f64 v2) 512.0) 1024.0))
+           (ii (fxshl i 1))
+           ((b1 !f64-vec) (f64-vec-set buf ii re))
+           ((b2 !f64-vec) (f64-vec-set b1 (fx+ ii 1) im)))
+      (init-pass b2 (fx+ i 1) n p))))
+
+(def- sum-pass ((buf &f64-vec) (i i64) (n i64) (sr f64) (si f64)) -> (values f64 f64)
+  (if (fx>= i n)
+    (values sr si)
+    (let ((ii (fxshl i 1)))
+      (sum-pass buf (fx+ i 17) n
+                (f64+ sr (f64-vec-ref buf ii))
+                (f64+ si (f64-vec-ref buf (fx+ ii 1)))))))
+
+(def- run-passes ((buf !f64-vec) (p i64) (passes i64) (n i64) (sr f64) (si f64)) -> (values f64 f64)
+  (if (fx>= p passes)
+    (values sr si)
+    (let* (((b1 !f64-vec) (init-pass buf 0 n p))
+           ((b2 !f64-vec) (bit-reverse b1 1 0 n))
+           ((b3 !f64-vec) (fft-stages b2 2 n)))
+      (bind (nsr nsi) (sum-pass b3 0 n sr si)
+        (run-passes b3 (fx+ p 1) passes n nsr nsi)))))
+
+(def xa-cli-main () -> i64 !io
+  (let* ((n 262144)
+         ((buf !f64-vec) (f64-vec-make (fx* n 2) 0.0)))
+    (bind (sr si) (run-passes buf 0 12 n 0.0 0.0)
+      (let* ((ar (if (f64< sr 0.0) -0.5 0.5))
+             (ai (if (f64< si 0.0) -0.5 0.5))
+             (qr (f64->int (f64+ (f64* sr 100.0) ar)))
+             (qi (f64->int (f64+ (f64* si 100.0) ai))))
+        (print (cat "RESULT=" (str qr) ":" (str qi)))
+        0))))

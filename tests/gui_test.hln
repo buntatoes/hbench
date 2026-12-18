@@ -16,6 +16,7 @@ def test_gui_state_and_formatting() -> Void
   test.assert_eq_str(gui.lang_short_code(5), "Go", "short code 5")
   test.assert_eq_str(gui.lang_short_code(6), "C#", "short code 6")
   test.assert_eq_str(gui.lang_short_code(7), "H", "short code 7")
+  test.assert_eq_str(gui.lang_short_code(8), "Aln", "short code 8")
 
   root = lev.resolve_hbench_root("")
   ds = lev.compute_dataset(root)

@@ -1,0 +1,37 @@
+;; Odd-only bit-packed Sieve of Eratosthenes (limit = 100,000,000)
+
+(def- mark-multiples ((bits !u8-vec) (j i64) (p i64) (max-k i64)) -> !u8-vec
+  (if (fx> j max-k)
+    bits
+    (let* ((bi (fxshr j 3))
+           (cur (u8-vec-ref bits bi))
+           (nv (fxor cur (fxshl 1 (fxand j 7))))
+           ((b1 !u8-vec) (u8-vec-set bits bi nv)))
+      (mark-multiples b1 (fx+ j p) p max-k))))
+
+(def- sieve-loop ((bits !u8-vec) (k i64) (max-k i64) (limit i64)) -> !u8-vec
+  (let* ((p (fx+ (fxshl k 1) 1))
+         (pp (fx* p p)))
+    (if (fx> pp limit)
+      bits
+      (if (fx= (fxand (fxshr (u8-vec-ref bits (fxshr k 3)) (fxand k 7)) 1) 0)
+        (let (((b1 !u8-vec) (mark-multiples bits (fxshr (fx- pp 1) 1) p max-k)))
+          (sieve-loop b1 (fx+ k 1) max-k limit))
+        (sieve-loop bits (fx+ k 1) max-k limit)))))
+
+(def- count-loop ((bits u8-vec) (idx i64) (max-k i64) (cnt i64) (xsum i64)) -> (values i64 i64)
+  (if (fx> idx max-k)
+    (values cnt xsum)
+    (if (fx= (fxand (fxshr (u8-vec-ref bits (fxshr idx 3)) (fxand idx 7)) 1) 0)
+      (count-loop bits (fx+ idx 1) max-k (fx+ cnt 1) (fxxor xsum (fx+ (fxshl idx 1) 1)))
+      (count-loop bits (fx+ idx 1) max-k cnt xsum))))
+
+(def xa-cli-main () -> i64 !io
+  (let* ((limit 100000000)
+         (max-k (fxshr (fx- limit 1) 1))
+         (nbytes (fx+ (fxshr max-k 3) 1))
+         ((b0 !u8-vec) (u8-vec-make nbytes 0))
+         (bits (sieve-loop b0 1 max-k limit)))
+    (bind (cnt xsum) (count-loop bits 1 max-k 1 2)
+      (print (cat "RESULT=" (str cnt) ":" (str xsum)))
+      0)))

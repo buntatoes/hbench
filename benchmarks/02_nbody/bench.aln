@@ -1,0 +1,130 @@
+;; 5-body gravitational N-body simulation (20,000,000 steps, dt = 0.01)
+
+(def- set-body ((b !f64-vec) (off i64) (x f64) (y f64) (z f64) (vx f64) (vy f64) (vz f64) (m f64)) -> !f64-vec
+  (let* (((b1 !f64-vec) (f64-vec-set b off x))
+         ((b2 !f64-vec) (f64-vec-set b1 (fx+ off 1) y))
+         ((b3 !f64-vec) (f64-vec-set b2 (fx+ off 2) z))
+         ((b4 !f64-vec) (f64-vec-set b3 (fx+ off 3) vx))
+         ((b5 !f64-vec) (f64-vec-set b4 (fx+ off 4) vy))
+         ((b6 !f64-vec) (f64-vec-set b5 (fx+ off 5) vz)))
+    (f64-vec-set b6 (fx+ off 6) m)))
+
+(def- mom-loop ((b !f64-vec) (off i64) (px f64) (py f64) (pz f64) (sm f64)) -> !f64-vec
+  (if (fx>= off 35)
+    (let* (((s1 !f64-vec) (f64-vec-set b 3 (f64/ (f64- 0.0 px) sm)))
+           ((s2 !f64-vec) (f64-vec-set s1 4 (f64/ (f64- 0.0 py) sm))))
+      (f64-vec-set s2 5 (f64/ (f64- 0.0 pz) sm)))
+    (let* ((m (f64-vec-ref b (fx+ off 6)))
+           (vx (f64-vec-ref b (fx+ off 3)))
+           (vy (f64-vec-ref b (fx+ off 4)))
+           (vz (f64-vec-ref b (fx+ off 5))))
+      (mom-loop b (fx+ off 7)
+                (f64+ px (f64* vx m))
+                (f64+ py (f64* vy m))
+                (f64+ pz (f64* vz m))
+                sm))))
+
+(def- make-sys () -> !f64-vec
+  (let* ((pi 3.141592653589793)
+         (sm (f64* 4.0 (f64* pi pi)))
+         (days 365.24)
+         ((b0 !f64-vec) (f64-vec-make 35 0.0))
+         ((b1 !f64-vec) (set-body b0 0 0.0 0.0 0.0 0.0 0.0 0.0 sm))
+         ((b2 !f64-vec) (set-body b1 7
+               4.8414314424647209 -1.16032004402742839 -0.103622044471123109
+               (f64* 0.00166007664274403694 days) (f64* 0.00769901118419740425 days)
+               (f64* -0.0000690460016972063023 days) (f64* 0.000954791938424326609 sm)))
+         ((b3 !f64-vec) (set-body b2 14
+               8.34336671824457987 4.12479856412430479 -0.403523417114321381
+               (f64* -0.00276742510726862411 days) (f64* 0.00499852801234917238 days)
+               (f64* 0.0000230417297573763929 days) (f64* 0.000285885980666130812 sm)))
+         ((b4 !f64-vec) (set-body b3 21
+               12.894369562139131 -15.1111514016986312 -0.223307578892655734
+               (f64* 0.00296460137564761618 days) (f64* 0.0023784717395948095 days)
+               (f64* -0.0000296589568540237556 days) (f64* 0.0000436624404335156298 sm)))
+         ((b5 !f64-vec) (set-body b4 28
+               15.3796971148509165 -25.9193146099879641 0.179258772950371181
+               (f64* 0.00268067772490389322 days) (f64* 0.00162824170038242295 days)
+               (f64* -0.000095159225451971587 days) (f64* 0.0000515138902046611451 sm))))
+    (mom-loop b5 0 0.0 0.0 0.0 sm)))
+
+(def- advance-j ((b !f64-vec) (ioff i64) (joff i64)
+                 (ix f64) (iy f64) (iz f64) (ivx f64) (ivy f64) (ivz f64) (im f64) (dt f64)) -> !f64-vec
+  (if (fx>= joff 35)
+    (let* (((b1 !f64-vec) (f64-vec-set b (fx+ ioff 3) ivx))
+           ((b2 !f64-vec) (f64-vec-set b1 (fx+ ioff 4) ivy)))
+      (f64-vec-set b2 (fx+ ioff 5) ivz))
+    (let* ((dx (f64- ix (f64-vec-ref b joff)))
+           (dy (f64- iy (f64-vec-ref b (fx+ joff 1))))
+           (dz (f64- iz (f64-vec-ref b (fx+ joff 2))))
+           (dsq (f64+ (f64* dx dx) (f64+ (f64* dy dy) (f64* dz dz))))
+           (mag (f64/ dt (f64* dsq (f64sqrt dsq))))
+           (mj (f64* (f64-vec-ref b (fx+ joff 6)) mag))
+           (mi (f64* im mag))
+           (nvx (f64+ (f64-vec-ref b (fx+ joff 3)) (f64* dx mi)))
+           (nvy (f64+ (f64-vec-ref b (fx+ joff 4)) (f64* dy mi)))
+           (nvz (f64+ (f64-vec-ref b (fx+ joff 5)) (f64* dz mi)))
+           ((b1 !f64-vec) (f64-vec-set b (fx+ joff 3) nvx))
+           ((b2 !f64-vec) (f64-vec-set b1 (fx+ joff 4) nvy))
+           ((b3 !f64-vec) (f64-vec-set b2 (fx+ joff 5) nvz)))
+      (advance-j b3 ioff (fx+ joff 7) ix iy iz
+                 (f64- ivx (f64* dx mj)) (f64- ivy (f64* dy mj)) (f64- ivz (f64* dz mj)) im dt))))
+
+(def- advance-i ((b !f64-vec) (ioff i64) (dt f64)) -> !f64-vec
+  (if (fx>= ioff 28)
+    b
+    (let* ((ix (f64-vec-ref b ioff))
+           (iy (f64-vec-ref b (fx+ ioff 1)))
+           (iz (f64-vec-ref b (fx+ ioff 2)))
+           (ivx (f64-vec-ref b (fx+ ioff 3)))
+           (ivy (f64-vec-ref b (fx+ ioff 4)))
+           (ivz (f64-vec-ref b (fx+ ioff 5)))
+           (im (f64-vec-ref b (fx+ ioff 6)))
+           ((b1 !f64-vec) (advance-j b ioff (fx+ ioff 7) ix iy iz ivx ivy ivz im dt)))
+      (advance-i b1 (fx+ ioff 7) dt))))
+
+(def- advance-pos ((b !f64-vec) (off i64) (dt f64)) -> !f64-vec
+  (if (fx>= off 35)
+    b
+    (let* ((nx (f64+ (f64-vec-ref b off) (f64* (f64-vec-ref b (fx+ off 3)) dt)))
+           (ny (f64+ (f64-vec-ref b (fx+ off 1)) (f64* (f64-vec-ref b (fx+ off 4)) dt)))
+           (nz (f64+ (f64-vec-ref b (fx+ off 2)) (f64* (f64-vec-ref b (fx+ off 5)) dt)))
+           ((b1 !f64-vec) (f64-vec-set b off nx))
+           ((b2 !f64-vec) (f64-vec-set b1 (fx+ off 1) ny))
+           ((b3 !f64-vec) (f64-vec-set b2 (fx+ off 2) nz)))
+      (advance-pos b3 (fx+ off 7) dt))))
+
+(def- advance-n ((b !f64-vec) (s i64) (steps i64)) -> !f64-vec
+  (if (fx>= s steps)
+    b
+    (let* (((b1 !f64-vec) (advance-i b 0 0.01))
+           ((b2 !f64-vec) (advance-pos b1 0 0.01)))
+      (advance-n b2 (fx+ s 1) steps))))
+
+(def- energy-j ((b f64-vec) (ioff i64) (joff i64) (im f64) (e f64)) -> f64
+  (if (fx>= joff 35)
+    e
+    (let* ((dx (f64- (f64-vec-ref b ioff) (f64-vec-ref b joff)))
+           (dy (f64- (f64-vec-ref b (fx+ ioff 1)) (f64-vec-ref b (fx+ joff 1))))
+           (dz (f64- (f64-vec-ref b (fx+ ioff 2)) (f64-vec-ref b (fx+ joff 2))))
+           (dist (f64sqrt (f64+ (f64* dx dx) (f64+ (f64* dy dy) (f64* dz dz))))))
+      (energy-j b ioff (fx+ joff 7) im (f64- e (f64/ (f64* im (f64-vec-ref b (fx+ joff 6))) dist))))))
+
+(def- energy-i ((b f64-vec) (ioff i64) (e f64)) -> f64
+  (if (fx>= ioff 35)
+    e
+    (let* ((vx (f64-vec-ref b (fx+ ioff 3)))
+           (vy (f64-vec-ref b (fx+ ioff 4)))
+           (vz (f64-vec-ref b (fx+ ioff 5)))
+           (im (f64-vec-ref b (fx+ ioff 6)))
+           (e1 (f64+ e (f64* (f64* 0.5 im) (f64+ (f64* vx vx) (f64+ (f64* vy vy) (f64* vz vz)))))))
+      (energy-i b (fx+ ioff 7) (energy-j b ioff (fx+ ioff 7) im e1)))))
+
+(def xa-cli-main () -> i64 !io
+  (let* (((b0 !f64-vec) (make-sys))
+         (b (advance-n b0 0 20000000))
+         (e (energy-i b 0 0.0))
+         (adj (if (f64< e 0.0) -0.5 0.5))
+         (scaled (f64->int (f64+ (f64* e 1000000000.0) adj))))
+    (print (cat "RESULT=" (str scaled)))
+    0))

@@ -1,0 +1,159 @@
+;; hbench 06_sha256: 128 MiB streaming SHA-256
+
+(def- rotr32 ((x i64) (n i64)) -> i64
+  (fxor (fxshr x n) (fxand (fxshl x (fx- 32 n)) 4294967295)))
+
+(def- copy-k ((st !i64-vec) (ks (vec i64)) (i i64)) -> !i64-vec
+  (if (fx>= i 64)
+    st
+    (copy-k (i64-vec-set st (fx+ 72 i) (at ks i)) ks (fx+ i 1))))
+
+(def- init-sha-state () -> !i64-vec
+  ;; st[0..7]=h, st[8..71]=w, st[72..135]=k, st[136]=buf_len, st[137]=total_len
+  (let* ((ks #(1116352408 1899447441 3049323471 3921009573
+               961987163 1508970993 2453635748 2870763221
+               3624381080 310598401 607225278 1426881987
+               1925078388 2162078206 2614888103 3248222580
+               3835390401 4022224774 264347078 604807628
+               770255983 1249150122 1555081692 1996064986
+               2554220882 2821834349 2952996808 3210313671
+               3336571891 3584528711 113926993 338241895
+               666307205 773529912 1294757372 1396182291
+               1695183700 1986661051 2177026350 2456956037
+               2730485921 2820302411 3259730800 3345764771
+               3516065817 3600352804 4094571909 275423344
+               430227734 506948616 659060556 883997877
+               958139571 1322822218 1537002063 1747873779
+               1955562222 2024104815 2227730452 2361852424
+               2428436474 2756734187 3204031479 3329325298))
+         ((s0 !i64-vec) (i64-vec-make 138 0))
+         ((s1 !i64-vec) (i64-vec-set s0 0 1779033703))
+         ((s2 !i64-vec) (i64-vec-set s1 1 3144134277))
+         ((s3 !i64-vec) (i64-vec-set s2 2 1013904242))
+         ((s4 !i64-vec) (i64-vec-set s3 3 2773480762))
+         ((s5 !i64-vec) (i64-vec-set s4 4 1359893119))
+         ((s6 !i64-vec) (i64-vec-set s5 5 2600822924))
+         ((s7 !i64-vec) (i64-vec-set s6 6 528734635))
+         ((s8 !i64-vec) (i64-vec-set s7 7 1541459225)))
+    (copy-k s8 ks 0)))
+
+(def- load-w ((st !i64-vec) (blk u8-vec) (off i64) (i i64)) -> !i64-vec
+  (if (fx>= i 16)
+    st
+    (let* ((b (fx+ off (fxshl i 2)))
+           (word (fxor (fxshl (u8-vec-ref blk b) 24)
+                       (fxor (fxshl (u8-vec-ref blk (fx+ b 1)) 16)
+                             (fxor (fxshl (u8-vec-ref blk (fx+ b 2)) 8)
+                                   (u8-vec-ref blk (fx+ b 3))))))
+           ((st1 !i64-vec) (i64-vec-set st (fx+ 8 i) word)))
+      (load-w st1 blk off (fx+ i 1)))))
+
+(def- expand-w ((st !i64-vec) (i i64)) -> !i64-vec
+  (if (fx>= i 64)
+    st
+    (let* ((w15 (i64-vec-ref st (fx+ 8 (fx- i 15))))
+           (w2 (i64-vec-ref st (fx+ 8 (fx- i 2))))
+           (w16 (i64-vec-ref st (fx+ 8 (fx- i 16))))
+           (w7 (i64-vec-ref st (fx+ 8 (fx- i 7))))
+           (s0 (fxxor (fxxor (rotr32 w15 7) (rotr32 w15 18)) (fxshr w15 3)))
+           (s1 (fxxor (fxxor (rotr32 w2 17) (rotr32 w2 19)) (fxshr w2 10)))
+           (wi (fxand (fx+ (fx+ (fx+ w16 s0) w7) s1) 4294967295))
+           ((st1 !i64-vec) (i64-vec-set st (fx+ 8 i) wi)))
+      (expand-w st1 (fx+ i 1)))))
+
+(def- sha-rounds ((st !i64-vec) (i i64)
+                  (a i64) (b i64) (c i64) (d i64)
+                  (e i64) (f i64) (g i64) (hh i64)) -> !i64-vec
+  (if (fx>= i 64)
+    (let* (((s1 !i64-vec) (i64-vec-set st 0 (fxand (fx+ (i64-vec-ref st 0) a) 4294967295)))
+           ((s2 !i64-vec) (i64-vec-set s1 1 (fxand (fx+ (i64-vec-ref s1 1) b) 4294967295)))
+           ((s3 !i64-vec) (i64-vec-set s2 2 (fxand (fx+ (i64-vec-ref s2 2) c) 4294967295)))
+           ((s4 !i64-vec) (i64-vec-set s3 3 (fxand (fx+ (i64-vec-ref s3 3) d) 4294967295)))
+           ((s5 !i64-vec) (i64-vec-set s4 4 (fxand (fx+ (i64-vec-ref s4 4) e) 4294967295)))
+           ((s6 !i64-vec) (i64-vec-set s5 5 (fxand (fx+ (i64-vec-ref s5 5) f) 4294967295)))
+           ((s7 !i64-vec) (i64-vec-set s6 6 (fxand (fx+ (i64-vec-ref s6 6) g) 4294967295)))
+           ((s8 !i64-vec) (i64-vec-set s7 7 (fxand (fx+ (i64-vec-ref s7 7) hh) 4294967295))))
+      s8)
+    (let* ((s1 (fxxor (fxxor (rotr32 e 6) (rotr32 e 11)) (rotr32 e 25)))
+           (ch (fxxor (fxand e f) (fxand (fxxor e 4294967295) g)))
+           (ki (i64-vec-ref st (fx+ 72 i)))
+           (wi (i64-vec-ref st (fx+ 8 i)))
+           (t1 (fxand (fx+ (fx+ (fx+ (fx+ hh s1) ch) ki) wi) 4294967295))
+           (s0 (fxxor (fxxor (rotr32 a 2) (rotr32 a 13)) (rotr32 a 22)))
+           (maj (fxxor (fxxor (fxand a b) (fxand a c)) (fxand b c)))
+           (t2 (fxand (fx+ s0 maj) 4294967295))
+           (ne (fxand (fx+ d t1) 4294967295))
+           (na (fxand (fx+ t1 t2) 4294967295)))
+      (sha-rounds st (fx+ i 1) na a b c ne e f g))))
+
+(def- sha256-compress ((st !i64-vec) (blk u8-vec) (off i64)) -> !i64-vec
+  (let* (((s1 !i64-vec) (load-w st blk off 0))
+         ((s2 !i64-vec) (expand-w s1 16))
+         (a (i64-vec-ref s2 0))
+         (b (i64-vec-ref s2 1))
+         (c (i64-vec-ref s2 2))
+         (d (i64-vec-ref s2 3))
+         (e (i64-vec-ref s2 4))
+         (f (i64-vec-ref s2 5))
+         (g (i64-vec-ref s2 6))
+         (hh (i64-vec-ref s2 7)))
+    (sha-rounds s2 0 a b c d e f g hh)))
+
+(def- compress-blocks ((st !i64-vec) (data u8-vec) (off i64) (n i64)) -> !i64-vec
+  (if (fx> (fx+ off 64) n)
+    st
+    (let (((st1 !i64-vec) (sha256-compress st data off)))
+      (compress-blocks st1 data (fx+ off 64) n))))
+
+(def- fill-chunk ((buf !u8-vec) (i i64) (n i64)) -> !u8-vec
+  (if (fx>= i n)
+    buf
+    (let* ((b (fxand (fxxor (fx+ (fx* i 31) 17) (fxshr i 7)) 255))
+           ((buf1 !u8-vec) (u8-vec-set buf i b)))
+      (fill-chunk buf1 (fx+ i 1) n))))
+
+(def- stream-chunks ((st !i64-vec) (chunk u8-vec) (r i64) (reps i64) (clen i64)) -> !i64-vec
+  (if (fx>= r reps)
+    st
+    (let* (((s1 !i64-vec) (i64-vec-set st 137 (fx+ (i64-vec-ref st 137) clen)))
+           ((s2 !i64-vec) (compress-blocks s1 chunk 0 clen)))
+      (stream-chunks s2 chunk (fx+ r 1) reps clen))))
+
+(def- sha256-finish ((st !i64-vec)) -> !i64-vec
+  (let* ((bits (fx* (i64-vec-ref st 137) 8))
+         ((p0 !u8-vec) (u8-vec-make 64 0))
+         ((p1 !u8-vec) (u8-vec-set p0 0 128))
+         ((p2 !u8-vec) (u8-vec-set p1 56 (fxand (fxshr bits 56) 255)))
+         ((p3 !u8-vec) (u8-vec-set p2 57 (fxand (fxshr bits 48) 255)))
+         ((p4 !u8-vec) (u8-vec-set p3 58 (fxand (fxshr bits 40) 255)))
+         ((p5 !u8-vec) (u8-vec-set p4 59 (fxand (fxshr bits 32) 255)))
+         ((p6 !u8-vec) (u8-vec-set p5 60 (fxand (fxshr bits 24) 255)))
+         ((p7 !u8-vec) (u8-vec-set p6 61 (fxand (fxshr bits 16) 255)))
+         ((p8 !u8-vec) (u8-vec-set p7 62 (fxand (fxshr bits 8) 255)))
+         (pad (u8-vec-set p8 63 (fxand bits 255))))
+    (sha256-compress st pad 0)))
+
+(def- hex-digit ((n i64)) -> str
+  (substring "0123456789abcdef" n (fx+ n 1)))
+
+(def- word-to-hex ((w i64) (shift i64) (acc str)) -> str
+  (if (fx< shift 0)
+    acc
+    (word-to-hex w (fx- shift 4)
+                 (cat acc (hex-digit (fxand (fxshr w shift) 15))))))
+
+(def- digest-to-hex ((st i64-vec) (i i64) (acc str)) -> str
+  (if (fx>= i 8)
+    acc
+    (digest-to-hex st (fx+ i 1)
+                   (word-to-hex (i64-vec-ref st i) 28 acc))))
+
+(def xa-cli-main () -> i64 !io
+  (let* ((chunk-len 1048576)
+         ((c0 !u8-vec) (u8-vec-make chunk-len 0))
+         (chunk (fill-chunk c0 0 chunk-len))
+         ((s0 !i64-vec) (init-sha-state))
+         ((s1 !i64-vec) (stream-chunks s0 chunk 0 128 chunk-len))
+         (st (sha256-finish s1)))
+    (print (cat "RESULT=" (digest-to-hex st 0 "")))
+    0))

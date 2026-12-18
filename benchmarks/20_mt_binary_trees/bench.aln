@@ -1,0 +1,46 @@
+;; hbench 20_mt_binary_trees: parallel binary trees (16 workers x 2 rounds, depths 4..16 + stretch 17 + long-lived 16)
+
+(def- make-tree ((depth i64)) -> any
+  (if (fx> depth 0)
+    (cons (make-tree (fx- depth 1)) (make-tree (fx- depth 1)))
+    (cons nil nil)))
+
+(def- check-tree ((n any)) -> i64
+  (let ((l (car n)))
+    (if (not l)
+      1
+      (fx+ 1 (fx+ (check-tree l) (check-tree (cdr n)))))))
+
+(def- run-iters ((i i64) (iters i64) (depth i64) (acc i64)) -> i64
+  (if (fx>= i iters)
+    acc
+    (run-iters (fx+ i 1) iters depth (fx+ acc (check-tree (make-tree depth))))))
+
+(def- run-depths ((depth i64) (acc i64)) -> i64
+  (if (fx> depth 16)
+    acc
+    (let* ((iters (fxshr (fxshl 1 (fx+ (fx- 16 depth) 4)) 4))
+           (chk (run-iters 0 iters depth 0)))
+      (run-depths (fx+ depth 2) (fx+ acc chk)))))
+
+(def- run-rounds ((r i64) (acc i64)) -> i64
+  (if (fx>= r 2)
+    acc
+    (run-rounds (fx+ r 1) (run-depths 4 acc))))
+
+(def- bt-worker ((_tid i64)) -> i64
+  (run-rounds 0 0))
+
+(def- sum-vec ((v (vec i64)) (i i64) (n i64) (acc i64)) -> i64
+  (if (fx>= i n)
+    acc
+    (sum-vec v (fx+ i 1) n (fx+ acc (at v i)))))
+
+(def xa-cli-main () -> i64 !io
+  (let* ((stretch-chk (check-tree (make-tree 17)))
+         (long-lived (make-tree 16))
+         (outs (pmap-vec bt-worker #(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15)))
+         (total-chk (sum-vec outs 0 16 0))
+         (long-chk (check-tree long-lived)))
+    (print (cat "RESULT=" (str stretch-chk) ":" (str total-chk) ":" (str long-chk)))
+    0))

@@ -1,0 +1,158 @@
+;; hbench 13_lz77: 16 MiB synthetic corpus LZ77 compress + decompress + verify + FNV-1a 64-bit hash
+
+(def- int->fx ((x any)) -> i64 x)
+
+;; Exact ((uint32_t)(v * 2654435761u)) >> 16 using 61-bit fixnums (2654435761 = 40503*65536 + 31153)
+(def- hash4 ((v i64)) -> i64
+  (let ((lo (fxand v 65535))
+        (hi (fxshr v 16)))
+    (fxand (fx+ (fxshr (fx* lo 31153) 16) (fx+ (fx* lo 40503) (fx* hi 31153))) 65535)))
+
+(def- str-to-u8 ((dst !u8-vec) (s str) (i i64) (n i64)) -> !u8-vec
+  (if (fx>= i n)
+    dst
+    (let (((d1 !u8-vec) (u8-vec-set dst i (char-code-at s i))))
+      (str-to-u8 d1 s (fx+ i 1) n))))
+
+(def- fill-rand-run ((src !u8-vec) (pos i64) (k i64) (run i64) (z int)) -> !u8-vec
+  (if (fx>= k run)
+    src
+    (let* ((sh (fxshl (fxand k 7) 3))
+           (zb (int->fx (u64-and (u64-shr z sh) (u64 255))))
+           (b (fxand (fxxor zb (fx+ pos k)) 255))
+           ((s1 !u8-vec) (u8-vec-set src (fx+ pos k) b)))
+      (fill-rand-run s1 pos (fx+ k 1) run z))))
+
+(def- gen-corpus ((src !u8-vec) (pos i64) (n i64) (rng int) (phrase u8-vec) (plen i64)) -> !u8-vec
+  (if (fx>= pos n)
+    src
+    (let* ((rng1 (u64+ rng 11400714819323198485))
+           (z (u64* (u64-xor rng1 (u64-shr rng1 30)) 13787848793156543929))
+           (z (u64* (u64-xor z (u64-shr z 27)) 10723151780598845931))
+           (z (u64-xor z (u64-shr z 31)))
+           (low2 (int->fx (u64-and z (u64 3)))))
+      (if (fx= low2 0)
+        (let* ((raw-run (fx+ 8 (int->fx (u64-and (u64-shr z 8) (u64 15)))))
+               (rem (fx- n pos))
+               (run (if (fx> raw-run rem) rem raw-run))
+               ((s1 !u8-vec) (fill-rand-run src pos 0 run z)))
+          (gen-corpus s1 (fx+ pos run) n rng1 phrase plen))
+        (let* ((rem (fx- n pos))
+               (take (if (fx> rem plen) plen rem))
+               ((s1 !u8-vec) (u8-vec-copy src pos phrase 0 take))
+               ((s2 !u8-vec) (if (fx> take 12)
+                               (u8-vec-set s1 (fx+ pos 11) (fx+ 48 (int->fx (u64-and (u64-shr z 4) (u64 7)))))
+                               s1)))
+          (gen-corpus s2 (fx+ pos take) n rng1 phrase plen))))))
+
+(def- match-len-loop ((src u8-vec) (cpos i64) (ip i64) (mlen i64) (max-l i64)) -> i64
+  (if (and (fx< mlen max-l)
+           (fx= (u8-vec-ref src (fx+ cpos mlen)) (u8-vec-ref src (fx+ ip mlen))))
+    (match-len-loop src cpos ip (fx+ mlen 1) max-l)
+    mlen))
+
+(def- emit-lits ((dst !u8-vec) (src u8-vec) (op i64) (lit-start i64) (end-pos i64)) -> !u8-vec
+  (if (fx>= lit-start end-pos)
+    dst
+    (let* ((rem (fx- end-pos lit-start))
+           (chunk (if (fx> rem 128) 128 rem))
+           ((d1 !u8-vec) (u8-vec-set dst op (fx- chunk 1)))
+           ((d2 !u8-vec) (u8-vec-copy d1 (fx+ op 1) src lit-start chunk)))
+      (emit-lits d2 src (fx+ (fx+ op 1) chunk) (fx+ lit-start chunk) end-pos))))
+
+(def- lits-encoded-size ((nbytes i64)) -> i64
+  (if (fx<= nbytes 0)
+    0
+    (fx+ nbytes (fx/ (fx+ nbytes 127) 128))))
+
+(def- update-ht-range ((ht !i32-vec) (src u8-vec) (cur i64) (next-ip i64) (limit i64)) -> !i32-vec
+  (if (or (fx>= cur next-ip) (fx> cur limit))
+    ht
+    (let* ((h (hash4 (u8-vec-u32-at src cur)))
+           ((ht1 !i32-vec) (i32-vec-set ht h cur)))
+      (update-ht-range ht1 src (fx+ cur 1) next-ip limit))))
+
+;; Final compressed length is written as LE u32 at byte offset (dst_cap - 4).
+(def- lz77-comp-loop ((src u8-vec) (n i64) (dst !u8-vec) (ht !i32-vec)
+                      (ip i64) (op i64) (lit-start i64) (len-off i64)) -> !u8-vec
+  (if (fx> (fx+ ip 4) n)
+    (let* ((tail (fx- n lit-start))
+           ((d1 !u8-vec) (emit-lits dst src op lit-start n))
+           (final-op (fx+ op (lits-encoded-size tail))))
+      (u8-vec-set-u32 d1 len-off final-op))
+    (let* ((h (hash4 (u8-vec-u32-at src ip)))
+           (cand (i32-vec-ref ht h))
+           ((ht1 !i32-vec) (i32-vec-set ht h ip))
+           (best-len (if (and (fx>= cand 0) (and (fx> ip cand) (fx<= (fx- ip cand) 32767)))
+                       (let* ((rem (fx- n ip))
+                              (max-l (if (fx> rem 131) 131 rem))
+                              (ml (match-len-loop src cand ip 0 max-l)))
+                         (if (fx>= ml 4) ml 0))
+                       0)))
+      (if (fx>= best-len 4)
+        (let* ((dist (fx- ip cand))
+               (lbytes (fx- ip lit-start))
+               ((d1 !u8-vec) (emit-lits dst src op lit-start ip))
+               (op1 (fx+ op (lits-encoded-size lbytes)))
+               ((d2 !u8-vec) (u8-vec-set d1 op1 (fx+ 128 (fx- best-len 4))))
+               ((d3 !u8-vec) (u8-vec-set d2 (fx+ op1 1) (fxand dist 255)))
+               ((d4 !u8-vec) (u8-vec-set d3 (fx+ op1 2) (fxand (fxshr dist 8) 255)))
+               (next-ip (fx+ ip best-len))
+               ((ht2 !i32-vec) (update-ht-range ht1 src (fx+ ip 1) next-ip (fx- n 4))))
+          (lz77-comp-loop src n d4 ht2 next-ip (fx+ op1 3) next-ip len-off))
+        (lz77-comp-loop src n dst ht1 (fx+ ip 1) op lit-start len-off)))))
+
+(def- copy-match-bytes ((dst !u8-vec) (match-pos i64) (op i64) (k i64) (mlen i64)) -> !u8-vec
+  (if (fx>= k mlen)
+    dst
+    (let* ((b (u8-vec-ref dst (fx+ match-pos k)))
+           ((d1 !u8-vec) (u8-vec-set dst (fx+ op k) b)))
+      (copy-match-bytes d1 match-pos op (fx+ k 1) mlen))))
+
+;; Final decompressed length is stored as LE u32 at byte offset (dec_cap - 4).
+(def- lz77-dec-loop ((comp u8-vec) (comp-len i64) (dec !u8-vec) (ip i64) (op i64) (len-off i64)) -> !u8-vec
+  (if (fx>= ip comp-len)
+    (u8-vec-set-u32 dec len-off op)
+    (let ((tag (u8-vec-ref comp ip))
+          (ip1 (fx+ ip 1)))
+      (if (fx< tag 128)
+        (let* ((mlen (fx+ tag 1))
+               ((d1 !u8-vec) (u8-vec-copy dec op comp ip1 mlen)))
+          (lz77-dec-loop comp comp-len d1 (fx+ ip1 mlen) (fx+ op mlen) len-off))
+        (let* ((mlen (fx+ (fx- tag 128) 4))
+               (dist (u8-vec-u16-at comp ip1))
+               ((d1 !u8-vec) (copy-match-bytes dec (fx- op dist) op 0 mlen)))
+          (lz77-dec-loop comp comp-len d1 (fx+ ip1 2) (fx+ op mlen) len-off))))))
+
+(def- fnv1a-loop ((buf u8-vec) (i i64) (n i64) (h int)) -> int
+  (if (fx>= i n)
+    h
+    (fnv1a-loop buf (fx+ i 1) n
+                (u64* (u64-xor h (u64 (u8-vec-ref buf i))) 1099511628211))))
+
+(def xa-cli-main () -> i64 !io
+  (let* ((corpus-len 16777216)
+         (phrase-s "GET /api/v2/telemetry/frame?engine=bitters&shader=spirv16&pass=deferred HTTP/1.1\n")
+         (plen (len phrase-s))
+         ((p0 !u8-vec) (u8-vec-make plen 0))
+         (phrase (str-to-u8 p0 phrase-s 0 plen))
+         ((src0 !u8-vec) (u8-vec-make corpus-len 0))
+         (src (gen-corpus src0 0 corpus-len (u64 1311768467463790320) phrase plen))
+         (comp-cap (fx+ (fx+ corpus-len (fxshr corpus-len 5)) 68))
+         (comp-len-off (fx- comp-cap 4))
+         ((comp0 !u8-vec) (u8-vec-make comp-cap 0))
+         ((ht0 !i32-vec) (i32-vec-make 65536 -1))
+         (comp (lz77-comp-loop src corpus-len comp0 ht0 0 0 0 comp-len-off))
+         (comp-len (u8-vec-u32-at comp comp-len-off))
+         (dec-len-off corpus-len)
+         ((dec0 !u8-vec) (u8-vec-make (fx+ corpus-len 4) 0))
+         (dec (lz77-dec-loop comp comp-len dec0 0 0 dec-len-off))
+         (dec-len (u8-vec-u32-at dec dec-len-off))
+         (ok (and (fx= dec-len corpus-len) (u8-vec-eq-range src 0 dec 0 corpus-len))))
+    (if ok
+      (let ((h (fnv1a-loop dec 0 corpus-len (u64 14695981039346656037))))
+        (print (cat "RESULT=" (str comp-len) ":" (str h)))
+        0)
+      (progn
+        (print "RESULT=0:0")
+        1))))

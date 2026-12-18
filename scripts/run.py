@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile, parity-check, and time the hbench suite across C, C3, Rust, D, V, Go, C#, and H."""
+"""Compile, parity-check, and time the hbench suite across C, C3, Rust, D, V, Go, C#, H, and Alien."""
 
 import argparse
 import glob
@@ -21,7 +21,10 @@ BUILD_DIR = ROOT / "build"
 def detect_version(cmd: list[str]) -> str:
     try:
         out = subprocess.check_output(cmd, stderr=subprocess.STDOUT, text=True, timeout=10)
-        return out.strip().splitlines()[0]
+        first = out.strip().splitlines()[0].strip()
+        if "Alien -- " in first:
+            first = first[first.index("Alien -- ") :]
+        return first
     except Exception:
         return "unavailable"
 
@@ -144,6 +147,14 @@ def get_lang_specs(cc: str) -> dict[str, dict]:
             "compile": lambda src, out: ["hlc", "-O3", str(src), "-o", str(out)],
             "run": lambda src, out: [str(out)],
         },
+        "aln": {
+            "label": "Alien (alien)",
+            "ext": "aln",
+            "tool": "alien",
+            "version_cmd": ["alien", "--help"],
+            "compile": lambda src, out: ["alien", "--file", str(src), "-O2", "--out-elf", str(out)],
+            "run": lambda src, out: [str(out)],
+        },
     }
 
 
@@ -194,8 +205,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run hbench cross-language benchmark suite.")
     parser.add_argument(
         "--langs",
-        default="c,c3,rs,d,v,go,cs,h",
-        help="Comma-separated languages (c,c3,rs,d,v,go,cs,h)",
+        default="c,c3,rs,d,v,go,cs,h,aln",
+        help="Comma-separated languages (c,c3,rs,d,v,go,cs,h,aln)",
     )
     parser.add_argument("--cc", default="gcc", help="C compiler binary (default: gcc)")
     parser.add_argument(
@@ -332,7 +343,7 @@ def main() -> int:
                     "max": round(mx, 3),
                     "samples": [round(s, 3) for s in samples],
                 }
-                print(f"  {lang:2s}       : median={med:9.2f} ms  min={mn:9.2f} ms  max={mx:9.2f} ms", flush=True)
+                print(f"  {lang:3s}      : median={med:9.2f} ms  min={mn:9.2f} ms  max={mx:9.2f} ms", flush=True)
         summary["benchmarks"][bname] = b_entry
 
     if not args.check_only and summary["benchmarks"]:

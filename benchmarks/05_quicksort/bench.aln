@@ -1,0 +1,89 @@
+;; Hoare quicksort + insertion cutoff over 2,000,000 SplitMix64 u64 keys
+;; Uses scratch slot a[n] to pass partition split index while keeping !i64-vec FBIP in-place.
+
+(def- swap-elem ((a !i64-vec) (i i64) (j i64)) -> !i64-vec
+  (let* ((ti (i64-vec-ref a i))
+         (tj (i64-vec-ref a j))
+         ((a1 !i64-vec) (i64-vec-set a i tj)))
+    (i64-vec-set a1 j ti)))
+
+(def- ins-shift ((a !i64-vec) (j i64) (lo i64) (key int)) -> !i64-vec
+  (if (fx> j lo)
+    (let ((prev (i64-vec-ref a (fx- j 1))))
+      (if (u64> prev key)
+        (let (((a1 !i64-vec) (i64-vec-set a j prev)))
+          (ins-shift a1 (fx- j 1) lo key))
+        (i64-vec-set a j key)))
+    (i64-vec-set a j key)))
+
+(def- insertion-sort ((a !i64-vec) (i i64) (lo i64) (hi i64)) -> !i64-vec
+  (if (fx> i hi)
+    a
+    (let* ((key (i64-vec-ref a i))
+           ((a1 !i64-vec) (ins-shift a i lo key)))
+      (insertion-sort a1 (fx+ i 1) lo hi))))
+
+(def- scan-left ((a &i64-vec) (i i64) (pivot int)) -> i64
+  (if (u64< (i64-vec-ref a i) pivot)
+    (scan-left a (fx+ i 1) pivot)
+    i))
+
+(def- scan-right ((a &i64-vec) (j i64) (pivot int)) -> i64
+  (if (u64> (i64-vec-ref a j) pivot)
+    (scan-right a (fx- j 1) pivot)
+    j))
+
+(def- hoare-part ((a !i64-vec) (i i64) (j i64) (pivot int) (scratch i64)) -> !i64-vec
+  (let* ((i1 (scan-left a i pivot))
+         (j1 (scan-right a j pivot)))
+    (if (fx>= i1 j1)
+      (i64-vec-set a scratch j1)
+      (let (((a1 !i64-vec) (swap-elem a i1 j1)))
+        (hoare-part a1 (fx+ i1 1) (fx- j1 1) pivot scratch)))))
+
+(def- quicksort ((a !i64-vec) (lo i64) (hi i64) (scratch i64)) -> !i64-vec
+  (if (fx<= hi lo)
+    a
+    (if (fx<= (fx- hi lo) 16)
+      (insertion-sort a (fx+ lo 1) lo hi)
+      (let* ((mid (fx+ lo (fxshr (fx- hi lo) 1)))
+             ((a1 !i64-vec) (if (u64< (i64-vec-ref a mid) (i64-vec-ref a lo)) (swap-elem a lo mid) a))
+             ((a2 !i64-vec) (if (u64< (i64-vec-ref a1 hi) (i64-vec-ref a1 lo)) (swap-elem a1 lo hi) a1))
+             ((a3 !i64-vec) (if (u64< (i64-vec-ref a2 hi) (i64-vec-ref a2 mid)) (swap-elem a2 mid hi) a2))
+             (pivot (i64-vec-ref a3 mid))
+             ((a4 !i64-vec) (hoare-part a3 lo hi pivot scratch))
+             (j (i64-vec-ref a4 scratch)))
+        (if (fx< (fx- j lo) (fx- hi (fx+ j 1)))
+          (let (((a5 !i64-vec) (quicksort a4 lo j scratch)))
+            (quicksort a5 (fx+ j 1) hi scratch))
+          (let (((a5 !i64-vec) (quicksort a4 (fx+ j 1) hi scratch)))
+            (quicksort a5 lo j scratch)))))))
+
+(def- fill-rng ((a !i64-vec) (i i64) (n i64) (s int)) -> !i64-vec
+  (if (fx>= i n)
+    a
+    (let* ((s1 (u64+ s 11400714819323198485))
+           (z1 (u64* (u64-xor s1 (u64-shr s1 30)) 13787848793156543929))
+           (z2 (u64* (u64-xor z1 (u64-shr z1 27)) 10723151780598845931))
+           (z3 (u64-xor z2 (u64-shr z2 31)))
+           ((a1 !i64-vec) (i64-vec-set a i (u64->i64 z3))))
+      (fill-rng a1 (fx+ i 1) n s1))))
+
+(def- verify-sorted ((a i64-vec) (i i64) (n i64)) -> i64
+  (if (fx>= i n)
+    1
+    (if (u64> (i64-vec-ref a (fx- i 1)) (i64-vec-ref a i))
+      0
+      (verify-sorted a (fx+ i 1) n))))
+
+(def xa-cli-main () -> i64 !io
+  (let* ((n 2000000)
+         ((a0 !i64-vec) (i64-vec-make (fx+ n 1) 0))
+         ((a1 !i64-vec) (fill-rng a0 0 n 1311768467463790320))
+         (a (quicksort a1 0 (fx- n 1) n))
+         (ok (verify-sorted a 1 n))
+         (first (u64 (i64-vec-ref a 0)))
+         (mid (u64 (i64-vec-ref a (fxshr n 1))))
+         (last (u64 (i64-vec-ref a (fx- n 1)))))
+    (print (cat "RESULT=" (str ok) ":" (str first) ":" (str mid) ":" (str last)))
+    0))

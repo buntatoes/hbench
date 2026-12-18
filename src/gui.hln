@@ -89,12 +89,12 @@ class GuiState
   should_quit: Bool
   anim_active: Bool
   dirty: Bool
-  nx: StaticArray[F64, 8]
-  ny: StaticArray[F64, 8]
-  vx: StaticArray[F64, 8]
-  vy: StaticArray[F64, 8]
-  tx: StaticArray[F64, 8]
-  ty: StaticArray[F64, 8]
+  nx: StaticArray[F64, 9]
+  ny: StaticArray[F64, 9]
+  vx: StaticArray[F64, 9]
+  vy: StaticArray[F64, 9]
+  tx: StaticArray[F64, 9]
+  ty: StaticArray[F64, 9]
   graph_w: I32
   graph_h: I32
   layout_initialized: Bool
@@ -130,12 +130,12 @@ class GuiState
     @should_quit = false
     @anim_active = false
     @dirty = true
-    @nx = StaticArray[F64, 8].zero()
-    @ny = StaticArray[F64, 8].zero()
-    @vx = StaticArray[F64, 8].zero()
-    @vy = StaticArray[F64, 8].zero()
-    @tx = StaticArray[F64, 8].zero()
-    @ty = StaticArray[F64, 8].zero()
+    @nx = StaticArray[F64, 9].zero()
+    @ny = StaticArray[F64, 9].zero()
+    @vx = StaticArray[F64, 9].zero()
+    @vy = StaticArray[F64, 9].zero()
+    @tx = StaticArray[F64, 9].zero()
+    @ty = StaticArray[F64, 9].zero()
     @graph_w = 748
     @graph_h = 560
     @layout_initialized = false
@@ -188,8 +188,10 @@ def lang_short_code(idx: I32) -> String
     return "Go"
   elsif idx == 6
     return "C#"
+  elsif idx == 7
+    return "H"
   end
-  "H"
+  "Aln"
 end
 
 def fmt_value_short(st: GuiState, dist: F64, edits: F64) -> String
@@ -234,8 +236,8 @@ def compute_layout_targets(st: GuiState) -> Void
     c_mx = st.view.mds.x[cidx]
     c_my = st.view.mds.y[cidx]
 
-    other_idx = StaticArray[Usize, 7].zero()
-    other_ang = StaticArray[F64, 7].zero()
+    other_idx = StaticArray[Usize, 8].zero()
+    other_ang = StaticArray[F64, 8].zero()
     cnt: Usize = 0
     i: Usize = 0
     while i < n
@@ -1060,7 +1062,7 @@ def render_inspector_tab(u: Ui, st: GuiState) -> Void
   u.hstack(54, 8) do |row2|
     cw = (row2.available_width() - 8) / 2
     r3 = row2.allocate(cw, 54)
-    _ = draw_kpi_card(row2, r3, "MEAN DISTANCE", lev.fmt_f3(st.view.mean_dist), "#{lev.fmt_pct1(1.0 - st.view.mean_dist)} mean sim (28 pairs)", false)
+    _ = draw_kpi_card(row2, r3, "MEAN DISTANCE", lev.fmt_f3(st.view.mean_dist), "#{lev.fmt_pct1(1.0 - st.view.mean_dist)} mean sim (36 pairs)", false)
 
     fi = st.focus_idx.to_usize
     best_j: Usize = 0
@@ -1273,9 +1275,9 @@ def render_inspector_tab(u: Ui, st: GuiState) -> Void
 
   u.muted_label("Ranked neighbors from #{fl.name} (click row to compare):")
 
-  # Sort the 7 neighbors by distance ascending
-  peer_idx = StaticArray[Usize, 7].zero()
-  peer_d = StaticArray[F64, 7].zero()
+  # Sort the 8 neighbors by distance ascending
+  peer_idx = StaticArray[Usize, 8].zero()
+  peer_d = StaticArray[F64, 8].zero()
   pc: Usize = 0
   j: Usize = 0
   while j < n
@@ -1358,7 +1360,7 @@ end
 
 def render_matrix_tab(u: Ui, st: GuiState) -> Void
   n = lev.num_langs
-  u.muted_label("8x8 Pairwise Matrix - hover to highlight, click to inspect pair")
+  u.muted_label("9x9 Pairwise Matrix - hover to highlight, click to inspect pair")
 
   m_box = u.allocate(0, 260)
   canvas_fill_rounded_rect(&u.canvas, m_box, 8, u.theme.input_bg, 1, u.theme.panel_border)
@@ -1434,8 +1436,8 @@ def render_matrix_tab(u: Ui, st: GuiState) -> Void
   end
 
   # Sort languages by size ascending
-  ord = StaticArray[Usize, 8].zero()
-  vals = StaticArray[I32, 8].zero()
+  ord = StaticArray[Usize, 9].zero()
+  vals = StaticArray[I32, 9].zero()
   max_v: I32 = 1
   k: Usize = 0
   while k < n

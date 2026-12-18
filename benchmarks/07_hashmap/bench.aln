@@ -1,0 +1,129 @@
+;; hbench 07_hashmap: open-addressing linear-probing hash table (1.5M puts, 500k dels, 500k puts, 2M gets)
+;; Layout in single !i64-vec tbl of length (3 * cap + 4):
+;;   slot i: tbl[3*i] = state (0=empty, 1=occupied, 2=tombstone)
+;;           tbl[3*i + 1] = key (u64 bits via u64->i64)
+;;           tbl[3*i + 2] = val (u64 bits via u64->i64)
+;;   header at base = 3 * cap:
+;;           tbl[base]     = cap
+;;           tbl[base + 1] = count
+;;           tbl[base + 2] = used
+
+(def- int->fx ((x any)) -> i64 x)
+
+(def- mix64 ((x-in int)) -> int
+  (let* ((x (u64+ x-in 11400714819323198485))
+         (x (u64* (u64-xor x (u64-shr x 30)) 13787848793156543929))
+         (x (u64* (u64-xor x (u64-shr x 27)) 10723151780598845931)))
+    (u64-xor x (u64-shr x 31))))
+
+(def- hm-alloc ((cap i64)) -> !i64-vec
+  (let* ((base (fx* 3 cap))
+         ((tbl !i64-vec) (i64-vec-make (fx+ base 4) 0)))
+    (i64-vec-set tbl base cap)))
+
+(def- hm-put-probe ((tbl !i64-vec) (cap i64) (mask i64) (idx i64) (first-tomb i64) (key-bits int) (val-bits i64)) -> !i64-vec
+  (let* ((off (fx* 3 idx))
+         (st (i64-vec-ref tbl off)))
+    (if (fx= st 0)
+      (let* ((base (fx* 3 cap))
+             (target (if (fx>= first-tomb 0) first-tomb idx))
+             (toff (fx* 3 target))
+             ((t1 !i64-vec) (if (fx>= first-tomb 0)
+                              tbl
+                              (i64-vec-set tbl (fx+ base 2) (fx+ (i64-vec-ref tbl (fx+ base 2)) 1))))
+             ((t2 !i64-vec) (i64-vec-set t1 toff 1))
+             ((t3 !i64-vec) (i64-vec-set t2 (fx+ toff 1) key-bits))
+             ((t4 !i64-vec) (i64-vec-set t3 (fx+ toff 2) val-bits)))
+        (i64-vec-set t4 (fx+ base 1) (fx+ (i64-vec-ref t4 (fx+ base 1)) 1)))
+      (if (and (fx= st 1) (u64= (i64-vec-ref tbl (fx+ off 1)) key-bits))
+        (i64-vec-set tbl (fx+ off 2) val-bits)
+        (let ((ntomb (if (and (fx= st 2) (fx< first-tomb 0)) idx first-tomb)))
+          (hm-put-probe tbl cap mask (fxand (fx+ idx 1) mask) ntomb key-bits val-bits))))))
+
+(def- hm-put-no-grow ((tbl !i64-vec) (cap i64) (key int) (val-bits i64)) -> !i64-vec
+  (let* ((mask (fx- cap 1))
+         (idx (int->fx (u64-and (mix64 key) (u64 mask)))))
+    (hm-put-probe tbl cap mask idx -1 (u64->i64 key) val-bits)))
+
+(def- hm-rehash-loop ((ntbl !i64-vec) (ncap i64) (otbl i64-vec) (i i64) (ocap i64)) -> !i64-vec
+  (if (fx>= i ocap)
+    ntbl
+    (let ((off (fx* 3 i)))
+      (if (fx= (i64-vec-ref otbl off) 1)
+        (let* ((kb (i64-vec-ref otbl (fx+ off 1)))
+               (vb (i64-vec-ref otbl (fx+ off 2)))
+               ((ntbl1 !i64-vec) (hm-put-no-grow ntbl ncap (u64 kb) vb)))
+          (hm-rehash-loop ntbl1 ncap otbl (fx+ i 1) ocap))
+        (hm-rehash-loop ntbl ncap otbl (fx+ i 1) ocap)))))
+
+(def- hm-put ((tbl !i64-vec) (key int) (val i64)) -> !i64-vec
+  (let* ((cap (i64-vec-ref tbl (fx- (i64-vec-len tbl) 4)))
+         (base (fx* 3 cap))
+         (cnt (i64-vec-ref tbl (fx+ base 1)))
+         (used (i64-vec-ref tbl (fx+ base 2))))
+    (if (fx>= (fx* (fx+ used 1) 10) (fx* cap 7))
+      (let* ((ncap (if (fx< (fx* cnt 2) cap) cap (fx* cap 2)))
+             ((fresh !i64-vec) (hm-alloc ncap))
+             ((ntbl !i64-vec) (hm-rehash-loop fresh ncap tbl 0 cap)))
+        (hm-put-no-grow ntbl ncap key val))
+      (hm-put-no-grow tbl cap key val))))
+
+(def- hm-del-probe ((tbl !i64-vec) (cap i64) (mask i64) (idx i64) (key-bits int)) -> !i64-vec
+  (let* ((off (fx* 3 idx))
+         (st (i64-vec-ref tbl off)))
+    (if (fx= st 0)
+      tbl
+      (if (and (fx= st 1) (u64= (i64-vec-ref tbl (fx+ off 1)) key-bits))
+        (let* ((base (fx* 3 cap))
+               ((t1 !i64-vec) (i64-vec-set tbl off 2)))
+          (i64-vec-set t1 (fx+ base 1) (fx- (i64-vec-ref t1 (fx+ base 1)) 1)))
+        (hm-del-probe tbl cap mask (fxand (fx+ idx 1) mask) key-bits)))))
+
+(def- hm-del ((tbl !i64-vec) (key int)) -> !i64-vec
+  (let* ((cap (i64-vec-ref tbl (fx- (i64-vec-len tbl) 4)))
+         (mask (fx- cap 1))
+         (idx (int->fx (u64-and (mix64 key) (u64 mask)))))
+    (hm-del-probe tbl cap mask idx (u64->i64 key))))
+
+(def- hm-get-probe ((tbl i64-vec) (mask i64) (idx i64) (key-bits int)) -> (values i64 i64)
+  (let* ((off (fx* 3 idx))
+         (st (i64-vec-ref tbl off)))
+    (if (fx= st 0)
+      (values 0 0)
+      (if (and (fx= st 1) (u64= (i64-vec-ref tbl (fx+ off 1)) key-bits))
+        (values 1 (i64-vec-ref tbl (fx+ off 2)))
+        (hm-get-probe tbl mask (fxand (fx+ idx 1) mask) key-bits)))))
+
+(def- put-range ((tbl !i64-vec) (i i64) (end i64)) -> !i64-vec
+  (if (fx>= i end)
+    tbl
+    (let* ((k (mix64 (u64 (fx+ i 1))))
+           (v (fx+ (fx* i 3) 7))
+           ((tbl1 !i64-vec) (hm-put tbl k v)))
+      (put-range tbl1 (fx+ i 1) end))))
+
+(def- del-range ((tbl !i64-vec) (i i64) (end i64)) -> !i64-vec
+  (if (fx>= i end)
+    tbl
+    (let (((tbl1 !i64-vec) (hm-del tbl (mix64 (u64 (fx+ i 1))))))
+      (del-range tbl1 (fx+ i 1) end))))
+
+(def- get-range ((tbl i64-vec) (mask i64) (i i64) (end i64) (found i64) (vsum i64)) -> (values i64 i64)
+  (if (fx>= i end)
+    (values found vsum)
+    (let* ((k (mix64 (u64 (fx+ i 1))))
+           (idx (int->fx (u64-and (mix64 k) (u64 mask)))))
+      (bind (hit val) (hm-get-probe tbl mask idx (u64->i64 k))
+        (get-range tbl mask (fx+ i 1) end (fx+ found hit) (fx+ vsum val))))))
+
+(def xa-cli-main () -> i64 !io
+  (let* (((t0 !i64-vec) (hm-alloc 16))
+         ((t1 !i64-vec) (put-range t0 0 1500000))
+         ((t2 !i64-vec) (del-range t1 0 500000))
+         (tbl (put-range t2 1500000 2000000))
+         (cap (i64-vec-ref tbl (fx- (i64-vec-len tbl) 4)))
+         (cnt (i64-vec-ref tbl (fx+ (fx* 3 cap) 1)))
+         (mask (fx- cap 1)))
+    (bind (found vsum) (get-range tbl mask 0 2000000 0 0)
+      (print (cat "RESULT=" (str cnt) ":" (str found) ":" (str vsum)))
+      0)))

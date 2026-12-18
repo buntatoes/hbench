@@ -31,6 +31,7 @@ class RunOptions
     @langs.push("go")
     @langs.push("cs")
     @langs.push("h")
+    @langs.push("aln")
     @targets = Array[String].new()
     @warmup = 1
     @runs = 5
@@ -220,7 +221,7 @@ def print_benchmark_list(root_dir: String) -> Void
     i += 1
   end
   puts("\nTotal: #{names.len} benchmarks (ST: 01-15, MT: 16-20)")
-  puts("Languages: c,c3,rs,d,v,go,cs,h")
+  puts("Languages: c,c3,rs,d,v,go,cs,h,aln")
 end
 
 def lang_tool(lang: String, cc: String) -> String
@@ -240,6 +241,8 @@ def lang_tool(lang: String, cc: String) -> String
     return "dotnet"
   elsif lang == "h"
     return "hlc"
+  elsif lang == "aln"
+    return "alien"
   end
   ""
 end
@@ -268,6 +271,8 @@ def lang_label(lang: String, cc: String) -> String
     return "C# (.NET)"
   elsif lang == "h"
     return "H (hlc)"
+  elsif lang == "aln"
+    return "Alien (alien)"
   end
   lang
 end
@@ -288,7 +293,12 @@ def detect_version(prog: String, arg1: String) -> String
   end
   lines = str.split(txt, '\n')
   if lines.len > 0 and lines[0].len > 0
-    return str.trim(lines[0])
+    first = str.trim(lines[0])
+    pos_opt = str.index_of(first, "Alien -- ")
+    if pos_opt != nil
+      return first.slice(pos_opt, first.len).to_string
+    end
+    return first
   end
   "unavailable"
 end
@@ -520,6 +530,12 @@ def compile_bench_lang(lang: String, cc: String, src: String, out_bin: String, d
     argv.push(src)
     argv.push("-o")
     argv.push(out_bin)
+  elsif lang == "aln"
+    argv.push("--file")
+    argv.push(src)
+    argv.push("-O2")
+    argv.push("--out-elf")
+    argv.push(out_bin)
   else
     process.eputs("  [#{lang}] unsupported language")
     return false
@@ -627,6 +643,8 @@ def run_benchmarks(opts: RunOptions) -> I32
     ver_arg = "--version"
     if lang == "v" or lang == "go"
       ver_arg = "version"
+    elsif lang == "aln"
+      ver_arg = "--help"
     end
     ver = detect_version(tool, ver_arg)
     puts("Compiler : #{lang_label(lang, opts.cc)} -> #{ver}")
@@ -836,7 +854,7 @@ def parse_langs_csv(raw: String) -> Array[String]
 end
 
 def prompt_run_settings(reader: io.BufReader, opts: RunOptions) -> Bool
-  l_opt = read_prompt(reader, "Languages [c,c3,rs,d,v,go,cs,h]: ")
+  l_opt = read_prompt(reader, "Languages [c,c3,rs,d,v,go,cs,h,aln]: ")
   if l_opt == nil
     return false
   end

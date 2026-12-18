@@ -1,0 +1,225 @@
+;; hbench 15_regex_nfa: 29-state Thompson NFA VM across 400k 64-byte lines
+
+(def- int->fx ((x any)) -> i64 x)
+
+(def- splitmix64-step ((state int)) -> (values int int)
+  (let* ((s (u64+ state 11400714819323198485))
+         (z (u64* (u64-xor s (u64-shr s 30)) 13787848793156543929))
+         (z (u64* (u64-xor z (u64-shr z 27)) 10723151780598845931))
+         (r (u64-xor z (u64-shr z 31))))
+    (values s r)))
+
+(def- set-inst ((p !i64-vec) (idx i64) (op i64) (c1 i64) (c2 i64) (x i64) (y i64)) -> !i64-vec
+  (let* ((o (fx* idx 5))
+         ((p1 !i64-vec) (i64-vec-set p o op))
+         ((p2 !i64-vec) (i64-vec-set p1 (fx+ o 1) c1))
+         ((p3 !i64-vec) (i64-vec-set p2 (fx+ o 2) c2))
+         ((p4 !i64-vec) (i64-vec-set p3 (fx+ o 3) x)))
+    (i64-vec-set p4 (fx+ o 4) y)))
+
+(def- make-prog () -> i64-vec
+  ;; ops: 0=char, 1=range, 2=any, 3=split, 4=jmp, 5=match
+  (let* (((p0 !i64-vec) (i64-vec-make 145 0))
+         ((p1 !i64-vec) (set-inst p0 0 3 0 0 3 1))
+         ((p2 !i64-vec) (set-inst p1 1 2 0 0 0 0))
+         ((p3 !i64-vec) (set-inst p2 2 4 0 0 0 0))
+         ((p4 !i64-vec) (set-inst p3 3 3 0 0 4 8))
+         ((p5 !i64-vec) (set-inst p4 4 0 101 0 0 0))
+         ((p6 !i64-vec) (set-inst p5 5 0 114 0 0 0))
+         ((p7 !i64-vec) (set-inst p6 6 0 114 0 0 0))
+         ((p8 !i64-vec) (set-inst p7 7 4 0 0 12 0))
+         ((p9 !i64-vec) (set-inst p8 8 0 119 0 0 0))
+         ((p10 !i64-vec) (set-inst p9 9 0 97 0 0 0))
+         ((p11 !i64-vec) (set-inst p10 10 0 114 0 0 0))
+         ((p12 !i64-vec) (set-inst p11 11 0 110 0 0 0))
+         ((p13 !i64-vec) (set-inst p12 12 1 48 57 0 0))
+         ((p14 !i64-vec) (set-inst p13 13 3 0 0 12 14))
+         ((p15 !i64-vec) (set-inst p14 14 0 58 0 0 0))
+         ((p16 !i64-vec) (set-inst p15 15 1 97 122 0 0))
+         ((p17 !i64-vec) (set-inst p16 16 3 0 0 15 17))
+         ((p18 !i64-vec) (set-inst p17 17 3 0 0 18 21))
+         ((p19 !i64-vec) (set-inst p18 18 0 100 0 0 0))
+         ((p20 !i64-vec) (set-inst p19 19 0 120 0 0 0))
+         ((p21 !i64-vec) (set-inst p20 20 4 0 0 23 0))
+         ((p22 !i64-vec) (set-inst p21 21 0 118 0 0 0))
+         ((p23 !i64-vec) (set-inst p22 22 0 107 0 0 0))
+         ((p24 !i64-vec) (set-inst p23 23 3 0 0 24 26))
+         ((p25 !i64-vec) (set-inst p24 24 1 48 57 0 0))
+         ((p26 !i64-vec) (set-inst p25 25 4 0 0 27 0))
+         ((p27 !i64-vec) (set-inst p26 26 1 97 102 0 0))
+         ((p28 !i64-vec) (set-inst p27 27 3 0 0 23 28))
+         (p29 (set-inst p28 28 5 0 0 0 0)))
+    p29))
+
+;; vm (!i64-vec, len 155):
+;;   0..28   = visited
+;;   29..57  = cur
+;;   58..86  = nxt
+;;   87..150 = stack
+;;   151     = gen
+;;   152     = cur_len
+;;   153     = nxt_len
+;;   154     = matched (0 or 1)
+
+(def- add-state-loop ((prog i64-vec) (vm !i64-vec) (list-off i64) (len-slot i64) (gen i64) (sp i64)) -> !i64-vec
+  (if (fx<= sp 0)
+    vm
+    (let* ((sp1 (fx- sp 1))
+           (s (i64-vec-ref vm (fx+ 87 sp1))))
+      (if (fx= (i64-vec-ref vm s) gen)
+        (add-state-loop prog vm list-off len-slot gen sp1)
+        (let* (((v1 !i64-vec) (i64-vec-set vm s gen))
+               (po (fx* s 5))
+               (op (i64-vec-ref prog po)))
+          (if (fx= op 3)
+            (let* (((v2 !i64-vec) (i64-vec-set v1 (fx+ 87 sp1) (i64-vec-ref prog (fx+ po 4))))
+                   ((v3 !i64-vec) (i64-vec-set v2 (fx+ 87 (fx+ sp1 1)) (i64-vec-ref prog (fx+ po 3)))))
+              (add-state-loop prog v3 list-off len-slot gen (fx+ sp1 2)))
+            (if (fx= op 4)
+              (let (((v2 !i64-vec) (i64-vec-set v1 (fx+ 87 sp1) (i64-vec-ref prog (fx+ po 3)))))
+                (add-state-loop prog v2 list-off len-slot gen (fx+ sp1 1)))
+              (let* ((idx (i64-vec-ref v1 len-slot))
+                     ((v2 !i64-vec) (i64-vec-set v1 (fx+ list-off idx) s))
+                     ((v3 !i64-vec) (i64-vec-set v2 len-slot (fx+ idx 1))))
+                (add-state-loop prog v3 list-off len-slot gen sp1)))))))))
+
+(def- add-state ((prog i64-vec) (vm !i64-vec) (list-off i64) (len-slot i64) (gen i64) (pc i64)) -> !i64-vec
+  (let (((v1 !i64-vec) (i64-vec-set vm 87 pc)))
+    (add-state-loop prog v1 list-off len-slot gen 1)))
+
+(def- copy-nxt-to-cur ((vm !i64-vec) (k i64) (nlen i64)) -> !i64-vec
+  (if (fx>= k nlen)
+    vm
+    (let* ((val (i64-vec-ref vm (fx+ 58 k)))
+           ((v1 !i64-vec) (i64-vec-set vm (fx+ 29 k) val)))
+      (copy-nxt-to-cur v1 (fx+ k 1) nlen))))
+
+(def- step-states ((prog i64-vec) (vm !i64-vec) (ch i64) (gen i64) (k i64) (clen i64)) -> !i64-vec
+  (if (fx>= k clen)
+    vm
+    (let* ((s (i64-vec-ref vm (fx+ 29 k)))
+           (po (fx* s 5))
+           (op (i64-vec-ref prog po)))
+      (if (fx= op 5)
+        (i64-vec-set vm 154 1)
+        (if (fx= op 0)
+          (let (((v1 !i64-vec) (if (fx= ch (i64-vec-ref prog (fx+ po 1)))
+                                 (add-state prog vm 58 153 gen (fx+ s 1))
+                                 vm)))
+            (step-states prog v1 ch gen (fx+ k 1) clen))
+          (if (fx= op 1)
+            (let (((v1 !i64-vec) (if (and (fx>= ch (i64-vec-ref prog (fx+ po 1)))
+                                          (fx<= ch (i64-vec-ref prog (fx+ po 2))))
+                                   (add-state prog vm 58 153 gen (fx+ s 1))
+                                   vm)))
+              (step-states prog v1 ch gen (fx+ k 1) clen))
+            (if (fx= op 2)
+              (let (((v1 !i64-vec) (add-state prog vm 58 153 gen (fx+ s 1))))
+                (step-states prog v1 ch gen (fx+ k 1) clen))
+              (step-states prog vm ch gen (fx+ k 1) clen))))))))
+
+(def- check-final-match ((prog i64-vec) (vm !i64-vec) (k i64) (clen i64)) -> !i64-vec
+  (if (fx>= k clen)
+    vm
+    (let ((s (i64-vec-ref vm (fx+ 29 k))))
+      (if (fx= (i64-vec-ref prog (fx* s 5)) 5)
+        (i64-vec-set vm 154 1)
+        (check-final-match prog vm (fx+ k 1) clen)))))
+
+(def- match-chars ((prog i64-vec) (line &u8-vec) (vm !i64-vec) (i i64)) -> !i64-vec
+  (if (fx>= i 64)
+    (let ((clen (i64-vec-ref vm 152)))
+      (check-final-match prog vm 0 clen))
+    (let* ((ch (u8-vec-ref line i))
+           (gen (fx+ (i64-vec-ref vm 151) 1))
+           ((v1 !i64-vec) (i64-vec-set vm 151 gen))
+           ((v2 !i64-vec) (i64-vec-set v1 153 0))
+           (clen (i64-vec-ref v2 152))
+           ((v3 !i64-vec) (step-states prog v2 ch gen 0 clen)))
+      (if (fx= (i64-vec-ref v3 154) 1)
+        v3
+        (let* ((nlen (i64-vec-ref v3 153))
+               ((v4 !i64-vec) (i64-vec-set v3 152 nlen)))
+          (if (fx= nlen 0)
+            v4
+            (let (((v5 !i64-vec) (copy-nxt-to-cur v4 0 nlen)))
+              (match-chars prog line v5 (fx+ i 1)))))))))
+
+(def- nfa-match ((prog i64-vec) (line &u8-vec) (vm !i64-vec)) -> !i64-vec
+  (let* ((gen (fx+ (i64-vec-ref vm 151) 1))
+         ((v1 !i64-vec) (i64-vec-set vm 151 gen))
+         ((v2 !i64-vec) (i64-vec-set v1 152 0))
+         ((v3 !i64-vec) (i64-vec-set v2 154 0))
+         ((v4 !i64-vec) (add-state prog v3 29 152 gen 0)))
+    (match-chars prog line v4 0)))
+
+(def- fill-line-base ((line !u8-vec) (i i64) (r0 int) (idx i64)) -> !u8-vec
+  (if (fx>= i 64)
+    line
+    (let* ((off (fx+ (fx* i 7) idx))
+           (ch (fx+ 97 (int->fx (u64-rem (u64+ r0 (u64 off)) (u64 26)))))
+           ((l1 !u8-vec) (u8-vec-set line i ch)))
+      (fill-line-base l1 (fx+ i 1) r0 idx))))
+
+(def- hex-byte ((n i64)) -> i64
+  (if (fx< n 10) (fx+ 48 n) (fx+ 87 n)))
+
+(def- gen-line ((line !u8-vec) (r0 int) (r1 int) (idx i64)) -> !u8-vec
+  (let* (((l0 !u8-vec) (fill-line-base line 0 r0 idx))
+         (kind (int->fx (u64-and (u64-shr r0 8) (u64 7)))))
+    (if (fx>= kind 5)
+      l0
+      (let* ((pos (int->fx (u64-and r0 (u64 31))))
+             ((l1 !u8-vec) (if (fx= (fxand kind 1) 0)
+                             (let* (((a1 !u8-vec) (u8-vec-set l0 pos 101))
+                                    ((a2 !u8-vec) (u8-vec-set a1 (fx+ pos 1) 114)))
+                               (u8-vec-set a2 (fx+ pos 2) 114))
+                             (let* (((a1 !u8-vec) (u8-vec-set l0 pos 119))
+                                    ((a2 !u8-vec) (u8-vec-set a1 (fx+ pos 1) 97))
+                                    ((a3 !u8-vec) (u8-vec-set a2 (fx+ pos 2) 114)))
+                               (u8-vec-set a3 (fx+ pos 3) 110))))
+             (p1 (if (fx= (fxand kind 1) 0) (fx+ pos 3) (fx+ pos 4)))
+             (d1 (fx+ 48 (int->fx (u64-rem r1 (u64 10)))))
+             (d2 (fx+ 48 (int->fx (u64-rem (u64-shr r1 4) (u64 10)))))
+             (sep (if (fx= kind 4) 95 58))
+             ((l2 !u8-vec) (u8-vec-set l1 p1 d1))
+             ((l3 !u8-vec) (u8-vec-set l2 (fx+ p1 1) d2))
+             ((l4 !u8-vec) (u8-vec-set l3 (fx+ p1 2) sep))
+             ((l5 !u8-vec) (u8-vec-set l4 (fx+ p1 3) 115))
+             ((l6 !u8-vec) (u8-vec-set l5 (fx+ p1 4) 104))
+             ((l7 !u8-vec) (u8-vec-set l6 (fx+ p1 5) 100))
+             (tag (int->fx (u64-and r1 (u64 3))))
+             (c1 (if (fx= tag 0) 100 (if (fx= tag 1) 118 103)))
+             (c2 (if (fx= tag 0) 120 (if (fx= tag 1) 107 108)))
+             ((l8 !u8-vec) (u8-vec-set l7 (fx+ p1 6) c1))
+             ((l9 !u8-vec) (u8-vec-set l8 (fx+ p1 7) c2))
+             (h1 (hex-byte (int->fx (u64-and (u64-shr r1 8) (u64 15)))))
+             (h2 (hex-byte (int->fx (u64-and (u64-shr r1 12) (u64 15)))))
+             ((l10 !u8-vec) (u8-vec-set l9 (fx+ p1 8) h1)))
+        (u8-vec-set l10 (fx+ p1 9) h2)))))
+
+(def- run-lines ((prog i64-vec) (line !u8-vec) (vm !i64-vec)
+                 (idx i64) (nlines i64) (rng int) (matches i64) (chk int))
+  -> (values i64 int)
+  (if (fx>= idx nlines)
+    (values matches chk)
+    (bind (rng1 r0) (splitmix64-step rng)
+      (bind (rng2 r1) (splitmix64-step rng1)
+        (let* (((l1 !u8-vec) (gen-line line r0 r1 idx))
+               ((v1 !i64-vec) (nfa-match prog l1 vm))
+               (hit (i64-vec-ref v1 154)))
+          (if (fx= hit 1)
+            (run-lines prog l1 v1 (fx+ idx 1) nlines rng2
+                       (fx+ matches 1)
+                       (u64* (u64-xor chk (u64 idx)) 1099511628211))
+            (run-lines prog l1 v1 (fx+ idx 1) nlines rng2 matches chk)))))))
+
+(def xa-cli-main () -> i64 !io
+  (let* ((prog (make-prog))
+         ((line !u8-vec) (u8-vec-make 64 0))
+         ((vm !i64-vec) (i64-vec-make 155 0)))
+    (bind (matches chk) (run-lines prog line vm 0 400000
+                                   (u64 14627333965257922168)
+                                   0 (u64 14695981039346656037))
+      (print (cat "RESULT=" (str matches) ":" (str chk)))
+      0)))

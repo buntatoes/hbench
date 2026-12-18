@@ -1,0 +1,79 @@
+;; Dense 512x512 f64 matrix multiplication (i-k-j order)
+
+(def- init-a-row ((a !f64-vec) (i i64) (j i64) (n i64)) -> !f64-vec
+  (if (fx>= j n)
+    a
+    (let* ((idx (fx+ (fx* i n) j))
+           (va (f64/ (f64- (f64 (fxand (fx+ (fx* i 131) (fx* j 17)) 1023)) 512.0) 512.0))
+           ((a1 !f64-vec) (f64-vec-set a idx va)))
+      (init-a-row a1 i (fx+ j 1) n))))
+
+(def- init-a ((a !f64-vec) (i i64) (n i64)) -> !f64-vec
+  (if (fx>= i n)
+    a
+    (let (((a1 !f64-vec) (init-a-row a i 0 n)))
+      (init-a a1 (fx+ i 1) n))))
+
+(def- init-b-row ((b !f64-vec) (i i64) (j i64) (n i64)) -> !f64-vec
+  (if (fx>= j n)
+    b
+    (let* ((idx (fx+ (fx* i n) j))
+           (vb (f64/ (f64- (f64 (fxand (fx+ (fx* i 37) (fx* j 97)) 1023)) 512.0) 512.0))
+           ((b1 !f64-vec) (f64-vec-set b idx vb)))
+      (init-b-row b1 i (fx+ j 1) n))))
+
+(def- init-b ((b !f64-vec) (i i64) (n i64)) -> !f64-vec
+  (if (fx>= i n)
+    b
+    (let (((b1 !f64-vec) (init-b-row b i 0 n)))
+      (init-b b1 (fx+ i 1) n))))
+
+(def- mul-j ((c !f64-vec) (b f64-vec) (row-i i64) (row-k i64) (aik f64) (j i64) (n i64)) -> !f64-vec
+  (if (fx>= j n)
+    c
+    (let* ((ci (fx+ row-i j))
+           (nv (f64+ (f64-vec-ref c ci) (f64* aik (f64-vec-ref b (fx+ row-k j)))))
+           ((c1 !f64-vec) (f64-vec-set c ci nv)))
+      (mul-j c1 b row-i row-k aik (fx+ j 1) n))))
+
+(def- mul-k ((c !f64-vec) (a f64-vec) (b f64-vec) (row-i i64) (k i64) (n i64)) -> !f64-vec
+  (if (fx>= k n)
+    c
+    (let* ((aik (f64-vec-ref a (fx+ row-i k)))
+           (row-k (fx* k n))
+           ((c1 !f64-vec) (mul-j c b row-i row-k aik 0 n)))
+      (mul-k c1 a b row-i (fx+ k 1) n))))
+
+(def- mul-i ((c !f64-vec) (a f64-vec) (b f64-vec) (i i64) (n i64)) -> !f64-vec
+  (if (fx>= i n)
+    c
+    (let (((c1 !f64-vec) (mul-k c a b (fx* i n) 0 n)))
+      (mul-i c1 a b (fx+ i 1) n))))
+
+(def- trace-loop ((c f64-vec) (i i64) (n i64) (acc f64)) -> f64
+  (if (fx>= i n)
+    acc
+    (trace-loop c (fx+ i 1) n (f64+ acc (f64-vec-ref c (fx+ (fx* i n) i))))))
+
+(def- sample-loop ((c f64-vec) (idx i64) (nn i64) (acc f64)) -> f64
+  (if (fx>= idx nn)
+    acc
+    (sample-loop c (fx+ idx 7) nn (f64+ acc (f64-vec-ref c idx)))))
+
+(def xa-cli-main () -> i64 !io
+  (let* ((n 512)
+         (nn (fx* n n))
+         ((a0 !f64-vec) (f64-vec-make nn 0.0))
+         ((b0 !f64-vec) (f64-vec-make nn 0.0))
+         ((c0 !f64-vec) (f64-vec-make nn 0.0))
+         (a (init-a a0 0 n))
+         (b (init-b b0 0 n))
+         (c (mul-i c0 a b 0 n))
+         (tr (trace-loop c 0 n 0.0))
+         (sp (sample-loop c 0 nn 0.0))
+         (tr-adj (if (f64< tr 0.0) -0.5 0.5))
+         (sp-adj (if (f64< sp 0.0) -0.5 0.5))
+         (tr-i (f64->int (f64+ (f64* tr 1000000.0) tr-adj)))
+         (sp-i (f64->int (f64+ (f64* sp 1000000.0) sp-adj))))
+    (print (cat "RESULT=" (str tr-i) ":" (str sp-i)))
+    0))

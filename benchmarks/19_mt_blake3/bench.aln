@@ -1,0 +1,238 @@
+;; hbench 19_mt_blake3: 256 MiB parallel BLAKE3 (64 tasks x 4 MiB across 16 workers via pmap-vec)
+;; Worker workspace ws (!i64-vec, len 320):
+;;   ws[0..255]   = cv_stack (32 * 8 u32s)
+;;   ws[256..263] = new_cv (8 u32s)
+;;   ws[264..279] = block_words (16 u32s)
+;;   ws[280..295] = st (16 u32s)
+;;   ws[296..311] = m (16 u32s)
+;;   ws[312..319] = iv (8 u32s)
+
+(def- rotr32 ((x i64) (n i64)) -> i64
+  (fxor (fxshr x n) (fxand (fxshl x (fx- 32 n)) 4294967295)))
+
+(def- g-mix ((ws !i64-vec) (a i64) (b i64) (c i64) (d i64) (mx i64) (my i64)) -> !i64-vec
+  (let* ((va (fxand (fx+ (fx+ (i64-vec-ref ws a) (i64-vec-ref ws b)) (i64-vec-ref ws mx)) 4294967295))
+         (vd (rotr32 (fxxor (i64-vec-ref ws d) va) 16))
+         (vc (fxand (fx+ (i64-vec-ref ws c) vd) 4294967295))
+         (vb (rotr32 (fxxor (i64-vec-ref ws b) vc) 12))
+         (va2 (fxand (fx+ (fx+ va vb) (i64-vec-ref ws my)) 4294967295))
+         (vd2 (rotr32 (fxxor vd va2) 8))
+         (vc2 (fxand (fx+ vc vd2) 4294967295))
+         (vb2 (rotr32 (fxxor vb vc2) 7))
+         ((w1 !i64-vec) (i64-vec-set ws a va2))
+         ((w2 !i64-vec) (i64-vec-set w1 b vb2))
+         ((w3 !i64-vec) (i64-vec-set w2 c vc2)))
+    (i64-vec-set w3 d vd2)))
+
+(def- permute-m ((ws !i64-vec)) -> !i64-vec
+  (let* ((t0 (i64-vec-ref ws 298))
+         (t1 (i64-vec-ref ws 302))
+         (t2 (i64-vec-ref ws 299))
+         (t3 (i64-vec-ref ws 306))
+         (t4 (i64-vec-ref ws 303))
+         (t5 (i64-vec-ref ws 296))
+         (t6 (i64-vec-ref ws 300))
+         (t7 (i64-vec-ref ws 309))
+         (t8 (i64-vec-ref ws 297))
+         (t9 (i64-vec-ref ws 307))
+         (t10 (i64-vec-ref ws 308))
+         (t11 (i64-vec-ref ws 301))
+         (t12 (i64-vec-ref ws 305))
+         (t13 (i64-vec-ref ws 310))
+         (t14 (i64-vec-ref ws 311))
+         (t15 (i64-vec-ref ws 304))
+         ((w0 !i64-vec) (i64-vec-set ws 296 t0))
+         ((w1 !i64-vec) (i64-vec-set w0 297 t1))
+         ((w2 !i64-vec) (i64-vec-set w1 298 t2))
+         ((w3 !i64-vec) (i64-vec-set w2 299 t3))
+         ((w4 !i64-vec) (i64-vec-set w3 300 t4))
+         ((w5 !i64-vec) (i64-vec-set w4 301 t5))
+         ((w6 !i64-vec) (i64-vec-set w5 302 t6))
+         ((w7 !i64-vec) (i64-vec-set w6 303 t7))
+         ((w8 !i64-vec) (i64-vec-set w7 304 t8))
+         ((w9 !i64-vec) (i64-vec-set w8 305 t9))
+         ((w10 !i64-vec) (i64-vec-set w9 306 t10))
+         ((w11 !i64-vec) (i64-vec-set w10 307 t11))
+         ((w12 !i64-vec) (i64-vec-set w11 308 t12))
+         ((w13 !i64-vec) (i64-vec-set w12 309 t13))
+         ((w14 !i64-vec) (i64-vec-set w13 310 t14)))
+    (i64-vec-set w14 311 t15)))
+
+(def- blake3-rounds ((ws !i64-vec) (r i64)) -> !i64-vec
+  (if (fx>= r 7)
+    ws
+    (let* (((w1 !i64-vec) (g-mix ws 280 284 288 292 296 297))
+           ((w2 !i64-vec) (g-mix w1 281 285 289 293 298 299))
+           ((w3 !i64-vec) (g-mix w2 282 286 290 294 300 301))
+           ((w4 !i64-vec) (g-mix w3 283 287 291 295 302 303))
+           ((w5 !i64-vec) (g-mix w4 280 285 290 295 304 305))
+           ((w6 !i64-vec) (g-mix w5 281 286 291 292 306 307))
+           ((w7 !i64-vec) (g-mix w6 282 287 288 293 308 309))
+           ((w8 !i64-vec) (g-mix w7 283 284 289 294 310 311))
+           ((w9 !i64-vec) (if (fx< r 6) (permute-m w8) w8)))
+      (blake3-rounds w9 (fx+ r 1)))))
+
+(def- copy-ws-range ((ws !i64-vec) (dst i64) (src i64) (i i64) (n i64)) -> !i64-vec
+  (if (fx>= i n)
+    ws
+    (let* ((v (i64-vec-ref ws (fx+ src i)))
+           ((w1 !i64-vec) (i64-vec-set ws (fx+ dst i) v)))
+      (copy-ws-range w1 dst src (fx+ i 1) n))))
+
+(def- finalize-cv ((ws !i64-vec) (dst i64) (i i64)) -> !i64-vec
+  (if (fx>= i 8)
+    ws
+    (let* ((v (fxxor (i64-vec-ref ws (fx+ 280 i)) (i64-vec-ref ws (fx+ 288 i))))
+           ((w1 !i64-vec) (i64-vec-set ws (fx+ dst i) v)))
+      (finalize-cv w1 dst (fx+ i 1)))))
+
+(def- blake3-compress-to-newcv ((ws !i64-vec) (cv-off i64) (counter i64) (flags i64)) -> !i64-vec
+  (let* (((w1 !i64-vec) (copy-ws-range ws 280 cv-off 0 8))
+         ((w2 !i64-vec) (i64-vec-set w1 288 1779033703))
+         ((w3 !i64-vec) (i64-vec-set w2 289 3144134277))
+         ((w4 !i64-vec) (i64-vec-set w3 290 1013904242))
+         ((w5 !i64-vec) (i64-vec-set w4 291 2773480762))
+         ((w6 !i64-vec) (i64-vec-set w5 292 (fxand counter 4294967295)))
+         ((w7 !i64-vec) (i64-vec-set w6 293 (fxand (fxshr counter 32) 4294967295)))
+         ((w8 !i64-vec) (i64-vec-set w7 294 64))
+         ((w9 !i64-vec) (i64-vec-set w8 295 flags))
+         ((w10 !i64-vec) (copy-ws-range w9 296 264 0 16))
+         ((w11 !i64-vec) (blake3-rounds w10 0)))
+    (finalize-cv w11 256 0)))
+
+(def- load-block-words ((ws !i64-vec) (buf u8-vec) (bp i64) (i i64)) -> !i64-vec
+  (if (fx>= i 16)
+    ws
+    (let (((w1 !i64-vec) (i64-vec-set ws (fx+ 264 i) (u8-vec-u32-at buf (fx+ bp (fxshl i 2))))))
+      (load-block-words w1 buf bp (fx+ i 1)))))
+
+(def- hash-chunk-blocks ((ws !i64-vec) (buf u8-vec) (base-off i64) (counter i64) (b i64)) -> !i64-vec
+  (if (fx>= b 16)
+    ws
+    (let* ((bp (fx+ base-off (fxshl b 6)))
+           ((w1 !i64-vec) (load-block-words ws buf bp 0))
+           (fl (fxor (if (fx= b 0) 1 0) (if (fx= b 15) 2 0)))
+           ((w2 !i64-vec) (blake3-compress-to-newcv w1 256 counter fl)))
+      (hash-chunk-blocks w2 buf base-off counter (fx+ b 1)))))
+
+(def- hash-chunk-1024 ((ws !i64-vec) (buf u8-vec) (base-off i64) (counter i64)) -> !i64-vec
+  (let (((w1 !i64-vec) (copy-ws-range ws 256 312 0 8)))
+    (hash-chunk-blocks w1 buf base-off counter 0)))
+
+(def- merge-parents ((ws !i64-vec) (stack-len i64) (total-chunks i64)) -> !i64-vec
+  (if (fx= (fxand total-chunks 1) 0)
+    (let* ((nsl (fx- stack-len 1))
+           (base (fxshl nsl 3))
+           ((w1 !i64-vec) (copy-ws-range ws 264 base 0 8))
+           ((w2 !i64-vec) (copy-ws-range w1 272 256 0 8))
+           (fl (if (and (fx= total-chunks 4096) (fx= nsl 0)) 12 4))
+           ((w3 !i64-vec) (blake3-compress-to-newcv w2 312 0 fl)))
+      (merge-parents w3 nsl (fxshr total-chunks 1)))
+    (let ((base (fxshl stack-len 3)))
+      (copy-ws-range ws base 256 0 8))))
+
+(def- count-trailing-zeros ((x i64) (c i64)) -> i64
+  (if (fx= (fxand x 1) 0)
+    (count-trailing-zeros (fxshr x 1) (fx+ c 1))
+    c))
+
+(def- hash-task-chunks ((ws !i64-vec) (buf u8-vec) (base-counter i64)
+                        (off i64) (local-chunks i64) (stack-len i64)) -> !i64-vec
+  (if (fx>= off 4194304)
+    ws
+    (let* (((w1 !i64-vec) (hash-chunk-1024 ws buf off (fx+ base-counter local-chunks)))
+           (nlc (fx+ local-chunks 1))
+           (tz (count-trailing-zeros nlc 0))
+           ((w2 !i64-vec) (merge-parents w1 stack-len nlc))
+           (nsl (fx+ (fx- stack-len tz) 1)))
+      (hash-task-chunks w2 buf base-counter (fx+ off 1024) nlc nsl))))
+
+(def- init-ws () -> !i64-vec
+  (let* (((w0 !i64-vec) (i64-vec-make 320 0))
+         ((w1 !i64-vec) (i64-vec-set w0 312 1779033703))
+         ((w2 !i64-vec) (i64-vec-set w1 313 3144134277))
+         ((w3 !i64-vec) (i64-vec-set w2 314 1013904242))
+         ((w4 !i64-vec) (i64-vec-set w3 315 2773480762))
+         ((w5 !i64-vec) (i64-vec-set w4 316 1359893119))
+         ((w6 !i64-vec) (i64-vec-set w5 317 2600822924))
+         ((w7 !i64-vec) (i64-vec-set w6 318 528734635)))
+    (i64-vec-set w7 319 1541459225)))
+
+(def- write-digest-bytes ((out !u8-vec) (ws &i64-vec) (dst-off i64) (k i64)) -> !u8-vec
+  (if (fx>= k 8)
+    out
+    (let* ((w (i64-vec-ref ws k))
+           ((o1 !u8-vec) (u8-vec-set-u32 out (fx+ dst-off (fxshl k 2)) w)))
+      (write-digest-bytes o1 ws dst-off (fx+ k 1)))))
+
+(def- worker-loop ((ws !i64-vec) (out !u8-vec) (buf u8-vec) (tid i64) (slot i64)) -> !u8-vec
+  (if (fx>= slot 4)
+    out
+    (let* ((task-id (fx+ tid (fxshl slot 4)))
+           ((w1 !i64-vec) (hash-task-chunks ws buf (fxshl task-id 12) 0 0 0))
+           ((o1 !u8-vec) (write-digest-bytes out w1 (fxshl slot 5) 0)))
+      (worker-loop w1 o1 buf tid (fx+ slot 1)))))
+
+(def- fill-buf ((buf !u8-vec) (i i64) (n i64)) -> !u8-vec
+  (if (fx>= i n)
+    buf
+    (let* ((b (fxand (fxxor (fx+ (fx* i 31) 17) (fxshr i 7)) 255))
+           ((b1 !u8-vec) (u8-vec-set buf i b)))
+      (fill-buf b1 (fx+ i 1) n))))
+
+(def- xor-task-bytes ((xor-d !u8-vec) (dig u8-vec) (off i64) (k i64)) -> !u8-vec
+  (if (fx>= k 32)
+    xor-d
+    (let* ((b (u8-vec-ref dig (fx+ off k)))
+           (cur (u8-vec-ref xor-d k))
+           ((x1 !u8-vec) (u8-vec-set xor-d k (fxxor cur b))))
+      (xor-task-bytes x1 dig off (fx+ k 1)))))
+
+(def- fnv-task-bytes ((dig u8-vec) (off i64) (k i64) (fnv int)) -> int
+  (if (fx>= k 32)
+    fnv
+    (let ((b (u8-vec-ref dig (fx+ off k))))
+      (fnv-task-bytes dig off (fx+ k 1) (u64* (u64-xor fnv (u64 b)) 1099511628211)))))
+
+(def- reduce-all-xor ((outs (vec u8-vec)) (xor-d !u8-vec) (ti i64)) -> !u8-vec
+  (if (fx>= ti 64)
+    xor-d
+    (let* ((tid (fxand ti 15))
+           (slot (fxshr ti 4))
+           (dig (at outs tid))
+           ((x1 !u8-vec) (xor-task-bytes xor-d dig (fxshl slot 5) 0)))
+      (reduce-all-xor outs x1 (fx+ ti 1)))))
+
+(def- reduce-all-fnv ((outs (vec u8-vec)) (ti i64) (fnv int)) -> int
+  (if (fx>= ti 64)
+    fnv
+    (let* ((tid (fxand ti 15))
+           (slot (fxshr ti 4))
+           (dig (at outs tid))
+           (nfnv (fnv-task-bytes dig (fxshl slot 5) 0 fnv)))
+      (reduce-all-fnv outs (fx+ ti 1) nfnv))))
+
+(def- hex-digit ((n i64)) -> str
+  (substring "0123456789abcdef" n (fx+ n 1)))
+
+(def- bytes-to-hex ((bs u8-vec) (i i64) (n i64) (acc str)) -> str
+  (if (fx>= i n)
+    acc
+    (let ((b (u8-vec-ref bs i)))
+      (bytes-to-hex bs (fx+ i 1) n
+                    (cat acc (hex-digit (fxand (fxshr b 4) 15)) (hex-digit (fxand b 15)))))))
+
+(def xa-cli-main () -> i64 !io
+  (let* ((chunk-bytes 4194304)
+         ((b0 !u8-vec) (u8-vec-make chunk-bytes 0))
+         (buf (fill-buf b0 0 chunk-bytes))
+         (outs (pmap-vec (lambda ((tid i64))
+                           (let* (((ws0 !i64-vec) (init-ws))
+                                  ((o0 !u8-vec) (u8-vec-make 128 0)))
+                             (worker-loop ws0 o0 buf tid 0)))
+                         #(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15)))
+         ((xd0 !u8-vec) (u8-vec-make 32 0))
+         (xor-d (reduce-all-xor outs xd0 0))
+         (fnv (reduce-all-fnv outs 0 (u64 14695981039346656037))))
+    (print (cat "RESULT=" (bytes-to-hex xor-d 0 32 "") ":" (str fnv)))
+    0))
