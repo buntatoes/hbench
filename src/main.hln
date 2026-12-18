@@ -31,15 +31,17 @@ def print_usage() -> Void
   puts("  hlbench menu                       Force interactive terminal menu")
   puts("")
   puts("Run flags:")
-  puts("  --langs c,c3,rs,d,v,go,cs,h,aln Comma-separated languages")
+  puts("  --langs c,zig,rs,d,v,go,cs,h,aln Comma-separated languages")
   puts("  --cc gcc|clang                C compiler binary (default: gcc)")
   puts("  --warmup N                    Warmup runs per binary (default: 1)")
   puts("  --runs N                      Timed runs per binary (default: 5)")
+  puts("  --steady                      Steady-state in-process timing (c, h, aln)")
   puts("  --check-only                  Compile and parity-check without timing")
   puts("  --dir <path>                  Override hbench repository root")
   puts("")
   puts("Examples:")
   puts("  hlbench all --warmup 1 --runs 5")
+  puts("  hlbench all --steady --langs c,h,aln --warmup 2 --runs 10")
   puts("  hlbench 1 6 14 --langs c,rs,h")
   puts("  hlbench 1-5 --check-only")
   puts("  hlbench gui")
@@ -54,6 +56,8 @@ def parse_run_args(argv: Array[String], start_idx: Usize, opts: runner.RunOption
       return -1
     elsif arg == "--check-only"
       opts.check_only = true
+    elsif arg == "--steady"
+      opts.steady = true
     elsif arg == "--langs" and i + 1 < argv.len
       i += 1
       parsed = runner.parse_langs_csv(argv[i])

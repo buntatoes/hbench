@@ -125,6 +125,10 @@ def test_strip_comments_all_languages() -> Void
   test.assert(str.contains(aln_out, "\"; keep\""), "aln preserves semicolon inside string")
   test.assert(str.contains(aln_out, "'sym"), "aln preserves lisp quote")
   test.assert(!str.contains(aln_out, "drop"), "aln strips semicolon comment")
+
+  zig_out = lev.strip_comments("const s = \"// keep\"; // drop\n", "zig")
+  test.assert(str.contains(zig_out, "\"// keep\""), "zig preserves comment-like string")
+  test.assert(!str.contains(zig_out, "drop"), "zig strips line comment")
 end
 
 def test_normalize_and_formatting() -> Void

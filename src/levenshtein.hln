@@ -27,7 +27,7 @@ end
 def get_languages() -> Array[LangInfo]
   out = Array[LangInfo].new()
   out.push(LangInfo.new("c", "C", "C (gcc)", "c", "C-like", 0x60A5FA))
-  out.push(LangInfo.new("c3", "C3", "C3 (c3c)", "c3", "C-like", 0x38BDF8))
+  out.push(LangInfo.new("zig", "Zig", "Zig (zig)", "zig", "Systems", 0xF7A41D))
   out.push(LangInfo.new("rs", "Rust", "Rust (rustc)", "rs", "Systems", 0xFB923C))
   out.push(LangInfo.new("d", "D", "D (ldc2)", "d", "C-like", 0xF87171))
   out.push(LangInfo.new("v", "V", "V (v)", "v", "Go/V-like", 0x818CF8))
@@ -546,7 +546,7 @@ def strip_comments(text: String, lang_id: String) -> String
   i: Usize = 0
   hash_comments = (lang_id == "h")
   semicolon_comments = (lang_id == "aln")
-  nested_block = (lang_id == "rs" or lang_id == "c3")
+  nested_block = (lang_id == "rs")
   d_nested = (lang_id == "d")
   backtick_raw = (lang_id == "go" or lang_id == "d")
 
@@ -685,8 +685,8 @@ def strip_comments(text: String, lang_id: String) -> String
       next
     end
 
-    # Block comment /* ... */
-    if !hash_comments and !semicolon_comments and ch == '/' and nxt == '*'
+    # Block comment /* ... */ (Zig only supports // line comments)
+    if !hash_comments and !semicolon_comments and lang_id != "zig" and ch == '/' and nxt == '*'
       depth: I32 = 1
       i += 2
       while i < n and depth > 0

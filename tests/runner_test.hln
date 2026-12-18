@@ -14,13 +14,16 @@ def test_parse_langs_and_metadata() -> Void
 
   test.assert_eq_str(runner.lang_tool("c", "clang"), "clang", "c compiler override")
   test.assert_eq_str(runner.lang_tool("h", "gcc"), "hlc", "h tool")
+  test.assert_eq_str(runner.lang_tool("zig", "gcc"), "zig", "zig tool")
   test.assert_eq_str(runner.lang_tool("aln", "gcc"), "alien", "aln tool")
   test.assert_eq_str(runner.lang_tool("unknown", "gcc"), "", "unknown lang tool")
 
   test.assert_eq_str(runner.lang_ext("h"), "hln", "h extension")
+  test.assert_eq_str(runner.lang_ext("zig"), "zig", "zig extension")
   test.assert_eq_str(runner.lang_ext("aln"), "aln", "aln extension")
   test.assert_eq_str(runner.lang_ext("rs"), "rs", "rs extension")
   test.assert_eq_str(runner.lang_label("c", "clang"), "C (clang)", "c label")
+  test.assert_eq_str(runner.lang_label("zig", "gcc"), "Zig (zig)", "zig label")
   test.assert_eq_str(runner.lang_label("h", "gcc"), "H (hlc)", "h label")
   test.assert_eq_str(runner.lang_label("aln", "gcc"), "Alien (alien)", "aln label")
 end

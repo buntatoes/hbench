@@ -4,6 +4,38 @@ All notable changes and recorded benchmark samples for `hbench` are documented i
 
 ## [Unreleased]
 
+### Added / Changed
+- **Steady-state in-process runtime (`--steady`):** Added `--steady` to `scripts/run.py` and native `hlbench` (`src/runner.hln`, `src/main.hln`) for C, H, and Alien, wrapping each benchmark's entry point in `build/` without modifying benchmark sources (preserving Levenshtein distance purity) and measuring each iteration with `CLOCK_MONOTONIC` behind non-inlining call barriers while verifying `RESULT=` determinism on every iteration.
+- **Replaced C3 with Zig (`zig`):** Removed all 20 `bench.c3` implementations and added all 20 idiomatic Zig implementations (`benchmarks/01_sieve/bench.zig` .. `benchmarks/20_mt_binary_trees/bench.zig`, compiled with `zig build-exe -O ReleaseFast`, verified 20/20 exact `RESULT=` parity against C under Zig `0.17.1`), updating `scripts/run.py`, `src/runner.hln`, `src/main.hln`, `src/levenshtein.hln`, and test suites.
+- **Organization migration (`hlangdev`):** Updated repository, Homebrew tap (`hlangdev/hlang`), installer, and `hllibs` dependency URLs (`h.toml`, `h.lock` bumped to `hlangdev/hllibs v0.5.0`) and updated `README.md` to a static, neutral project overview.
+
+### Steady-State Sample Run (C vs H vs Alien, Linux x86_64, 20 benchmarks, 2 passes)
+
+Recorded across 2 independent passes of `python3 scripts/run.py --steady --langs c,h,aln --warmup 2 --runs 10` (`2` in-process warmup + `10` timed in-process runs per pass = `20` timed samples per language per benchmark; `20/20` exact `RESULT=` parity across all 1,200 timed iterations; values are combined 20-sample medians in milliseconds) on Linux `7.3.4+deb13-amd64` `x86_64` (AMD Ryzen 9 7950X, 16 cores / 32 threads). Compilers: `gcc (Debian 14.2.0-19) 14.2.0` (`-O3 -std=c11 -pthread -lm`), `hlc 0.5.0` (`-O3`), and `alien` git `bdce9247` (`-O2 --out-elf`). Overall geometric mean vs C (`1.00x`): H `1.00x` (ST `0.92x`, MT `1.28x`), C `1.00x`, Alien `1.53x` (ST `1.50x`, MT `1.64x`). Head-to-head: H wins `13/20` vs Alien (`1.53x` faster geomean) and `13/20` vs C.
+
+| Benchmark | C (`gcc`) | **H (`hlc`)** | Alien (`alien`) | H / C | Alien / H |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `01_sieve` | 80.11 ms | **64.63 ms** | 110.73 ms | 0.81x | 1.71x |
+| `02_nbody` | 833.90 ms | 742.71 ms | **499.22 ms** | 0.89x | 0.67x |
+| `03_matmul` | 16.78 ms | 16.51 ms | **13.88 ms** | 0.98x | 0.84x |
+| `04_mandelbrot` | 763.78 ms | 814.81 ms | **737.50 ms** | 1.07x | 0.91x |
+| `05_quicksort` | 85.15 ms | **82.92 ms** | 207.96 ms | 0.97x | 2.51x |
+| `06_sha256` | **274.18 ms** | 322.78 ms | 1074.49 ms | 1.18x | 3.33x |
+| `07_hashmap` | **105.93 ms** | 107.48 ms | 398.43 ms | 1.01x | 3.71x |
+| `08_binary_trees` | 146.51 ms | 80.59 ms | **37.73 ms** | 0.55x | 0.47x |
+| `09_json_parse` | 7.91 ms | **7.52 ms** | 25.61 ms | 0.95x | 3.41x |
+| `10_dijkstra` | 83.00 ms | **82.07 ms** | 88.14 ms | 0.99x | 1.07x |
+| `11_fft` | 78.48 ms | 65.02 ms | **60.32 ms** | 0.83x | 0.93x |
+| `12_raytrace` | 15.43 ms | **14.42 ms** | 25.25 ms | 0.93x | 1.75x |
+| `13_lz77` | 31.02 ms | **30.98 ms** | 55.15 ms | 1.00x | 1.78x |
+| `14_blake3` | **123.65 ms** | 134.66 ms | 561.05 ms | 1.09x | 4.17x |
+| `15_regex_nfa` | 377.12 ms | **294.87 ms** | 773.40 ms | 0.78x | 2.62x |
+| `16_mt_mandelbrot` | 205.34 ms | 218.06 ms | **201.11 ms** | 1.06x | 0.92x |
+| `17_mt_matmul` | 16.54 ms | **13.52 ms** | 16.23 ms | 0.82x | 1.20x |
+| `18_mt_raytrace` | 66.70 ms | **64.33 ms** | 259.36 ms | 0.96x | 4.03x |
+| `19_mt_blake3` | **17.76 ms** | 21.94 ms | 89.95 ms | 1.24x | 4.10x |
+| `20_mt_binary_trees` | 37.59 ms | 127.16 ms | **23.64 ms** | 3.38x | 0.19x |
+
 ### Full-Suite Sample Run (All 9 Languages, Linux x86_64, 20 benchmarks × 9 languages, 2 passes)
 
 Recorded across 2 independent passes of `python3 scripts/run.py --langs c,c3,rs,d,v,go,cs,h,aln --warmup 1 --runs 5` (`1` warmup + `5` timed runs per pass = `10` timed samples per language per benchmark; `20/20` exact 9-way `RESULT=` parity; values are combined 10-sample medians in milliseconds) on Linux `7.3.4+deb13-amd64` `x86_64` (AMD Ryzen 9 7950X, 16 cores / 32 threads). Compilers: `gcc (Debian 14.2.0-19) 14.2.0` (`-O3 -std=c11 -pthread -lm`), `c3c 0.8.7` (`compile -O3`), `rustc 1.100.1` (`-C opt-level=3`), `ldc2 1.43.0` (`-O3 -release -boundscheck=off`), `V 0.5.3 c5e0272` (`-prod`), `go 1.27.5` (`go build`), `.NET 10.0.405` (`csc.dll -optimize+`), `alien` git `bdce9247` (`-O2 --out-elf`), and `hlc 0.5.0` (`-O3`). Overall geometric mean vs C (`1.00x`): C `1.00x`, H `1.03x` (ST `0.97x`, MT `1.24x`), Rust `1.03x`, C3 `1.14x`, V `1.30x`, D `1.30x`, Go `1.46x`, Alien `1.53x`, C# `2.61x`.

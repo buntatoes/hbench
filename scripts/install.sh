@@ -7,14 +7,14 @@
 # launcher or macOS .app bundle into the user's applications directory.
 #
 # Remote usage:
-#   curl -fsSL https://raw.githubusercontent.com/buntatoes/hbench/main/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/hlangdev/hbench/main/scripts/install.sh | sh
 # Local checkout usage:
 #   ./scripts/install.sh --local [--prefix DIR] [--offline]
 
 set -eu
 
-REPO_URL="${HBENCH_REPO:-https://github.com/buntatoes/hbench.git}"
-TARBALL_URL="${HBENCH_TARBALL:-https://github.com/buntatoes/hbench/archive/refs/heads/main.tar.gz}"
+REPO_URL="${HBENCH_REPO:-https://github.com/hlangdev/hbench.git}"
+TARBALL_URL="${HBENCH_TARBALL:-https://github.com/hlangdev/hbench/archive/refs/heads/main.tar.gz}"
 H_INSTALL_URL="https://h-lang.dev/install.sh"
 PREFIX="${PREFIX:-$HOME/.local}"
 LOCAL_MODE=0
@@ -197,7 +197,7 @@ if [ "$OS" = "darwin" ]; then
   <key>CFBundleDisplayName</key>
   <string>hbench</string>
   <key>CFBundleIdentifier</key>
-  <string>io.github.buntatoes.hbench</string>
+  <string>io.github.hlangdev.hbench</string>
   <key>CFBundleVersion</key>
   <string>0.3.0</string>
   <key>CFBundleShortVersionString</key>
