@@ -2,6 +2,35 @@
 
 All notable changes and recorded benchmark samples for `hbench` are documented in this file.
 
+## [Unreleased]
+
+### Full-Suite Sample Run (All 9 Languages, Linux x86_64, 20 benchmarks × 9 languages, 2 passes)
+
+Recorded across 2 independent passes of `python3 scripts/run.py --langs c,c3,rs,d,v,go,cs,h,aln --warmup 1 --runs 5` (`1` warmup + `5` timed runs per pass = `10` timed samples per language per benchmark; `20/20` exact 9-way `RESULT=` parity; values are combined 10-sample medians in milliseconds) on Linux `7.3.4+deb13-amd64` `x86_64` (AMD Ryzen 9 7950X, 16 cores / 32 threads). Compilers: `gcc (Debian 14.2.0-19) 14.2.0` (`-O3 -std=c11 -pthread -lm`), `c3c 0.8.7` (`compile -O3`), `rustc 1.100.1` (`-C opt-level=3`), `ldc2 1.43.0` (`-O3 -release -boundscheck=off`), `V 0.5.3 c5e0272` (`-prod`), `go 1.27.5` (`go build`), `.NET 10.0.405` (`csc.dll -optimize+`), `alien` git `bdce9247` (`-O2 --out-elf`), and `hlc 0.5.0` (`-O3`). Overall geometric mean vs C (`1.00x`): C `1.00x`, H `1.03x` (ST `0.97x`, MT `1.24x`), Rust `1.03x`, C3 `1.14x`, V `1.30x`, D `1.30x`, Go `1.46x`, Alien `1.53x`, C# `2.61x`.
+
+| Benchmark | C (`gcc`) | C3 (`c3c`) | Rust (`rustc`) | D (`ldc2`) | V (`v -prod`) | Go (`go`) | C# (`.NET`) | Alien (`alien`) | **H (`hlc`)** |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `01_sieve` | 83.95 ms | 76.09 ms | 67.49 ms | 68.77 ms | 83.78 ms | 108.56 ms | 120.72 ms | 110.99 ms | **68.77 ms** |
+| `02_nbody` | 765.87 ms | 752.47 ms | 877.28 ms | 755.66 ms | 3231.93 ms | 1881.25 ms | 1025.82 ms | 502.36 ms | **742.79 ms** |
+| `03_matmul` | 17.82 ms | 19.90 ms | 18.61 ms | 19.81 ms | 18.06 ms | 53.16 ms | 55.16 ms | 14.45 ms | **18.56 ms** |
+| `04_mandelbrot` | 769.13 ms | 815.58 ms | 816.83 ms | 821.15 ms | 771.98 ms | 773.93 ms | 836.91 ms | 742.84 ms | **820.44 ms** |
+| `05_quicksort` | 88.84 ms | 86.48 ms | 89.42 ms | 85.98 ms | 90.07 ms | 91.74 ms | 145.22 ms | 210.87 ms | **87.45 ms** |
+| `06_sha256` | 282.80 ms | 630.42 ms | 316.29 ms | 331.07 ms | 298.28 ms | 331.77 ms | 400.00 ms | 1078.22 ms | **329.51 ms** |
+| `07_hashmap` | 125.35 ms | 118.49 ms | 128.99 ms | 112.60 ms | 109.92 ms | 126.84 ms | 144.76 ms | 428.74 ms | **110.95 ms** |
+| `08_binary_trees` | 137.37 ms | 202.38 ms | 161.23 ms | 284.48 ms | 142.18 ms | 204.94 ms | 167.97 ms | 44.06 ms | **130.41 ms** |
+| `09_json_parse` | 9.71 ms | 9.05 ms | 9.58 ms | 9.17 ms | 9.35 ms | 12.33 ms | 101.14 ms | 28.51 ms | **8.75 ms** |
+| `10_dijkstra` | 89.10 ms | 73.01 ms | 85.16 ms | 85.69 ms | 257.02 ms | 94.68 ms | 142.19 ms | 97.72 ms | **87.21 ms** |
+| `11_fft` | 80.07 ms | 71.15 ms | 72.45 ms | 71.78 ms | 81.86 ms | 97.04 ms | 103.77 ms | 62.34 ms | **71.59 ms** |
+| `12_raytrace` | 16.67 ms | 21.91 ms | 15.70 ms | 20.68 ms | 23.49 ms | 19.93 ms | 198.34 ms | 27.17 ms | **16.27 ms** |
+| `13_lz77` | 33.62 ms | 48.25 ms | 34.87 ms | 34.79 ms | 47.21 ms | 46.03 ms | 77.86 ms | 59.26 ms | **33.71 ms** |
+| `14_blake3` | 125.78 ms | 242.54 ms | 153.70 ms | 144.67 ms | 130.21 ms | 379.87 ms | 1275.29 ms | 563.59 ms | **140.64 ms** |
+| `15_regex_nfa` | 380.15 ms | 285.77 ms | 366.33 ms | 246.92 ms | 382.73 ms | 429.15 ms | 430.78 ms | 781.30 ms | **309.01 ms** |
+| `16_mt_mandelbrot` | 205.86 ms | 217.68 ms | 219.57 ms | 220.18 ms | 209.78 ms | 209.79 ms | 242.46 ms | 206.38 ms | **220.99 ms** |
+| `17_mt_matmul` | 16.89 ms | 15.01 ms | 16.10 ms | 20.22 ms | 16.49 ms | 25.89 ms | 74.81 ms | 20.51 ms | **16.03 ms** |
+| `18_mt_raytrace` | 72.11 ms | 88.59 ms | 67.42 ms | 83.08 ms | 102.19 ms | 87.47 ms | 275.49 ms | 268.17 ms | **67.64 ms** |
+| `19_mt_blake3` | 20.87 ms | 39.54 ms | 27.78 ms | 28.21 ms | 22.06 ms | 68.55 ms | 216.23 ms | 91.88 ms | **25.02 ms** |
+| `20_mt_binary_trees` | 52.63 ms | 59.20 ms | 55.60 ms | 3344.28 ms | 289.35 ms | 107.87 ms | 378.98 ms | 29.17 ms | **133.15 ms** |
+
 ## [0.3.0] - 2026-12-18
 
 ### Added
